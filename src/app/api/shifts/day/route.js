@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { requireAuth } from '@/lib/middleware';
+import dbConnect from '@/lib/db';
 import { ok, fail } from '@/lib/jwt';
 import User from '@/lib/models/User';
 import Attendance from '@/lib/models/Attendance';
@@ -15,7 +16,6 @@ import { getTzDateStr, getTzTime } from '@/lib/timezone';
 import { resolveShiftForDate, resolveShiftAtTime } from '@/lib/shift-utils';
 import { validScheduleDate, snapshotShift, adjacentDate, overlapsAdjacent, overrideValidation, shiftFromOverride } from '@/lib/shift-schedule';
 import { correctedAttendance } from '@/lib/shift-correction';
-import { runPayrollForMonth } from '@/lib/payroll-run-engine';
 
 const admin = user => ['super_admin', 'admin_full'].includes(user.role);
 function reject(message, status = 409) { throw Object.assign(new Error(message), { status }); }
@@ -149,8 +149,12 @@ export async function POST(req) {
       body.previews.some(row => !ids.includes(row?.userId)))) return fail('Preview every selected employee before saving.', 400);
     // Serialize edits for the same employee, including adjacent dates, then
     // recheck the preview inside the transaction. Fail closed if unsupported.
-    await ShiftDayOverride.init();
-    const result = await mongoose.connection.transaction(async session => {
+    await dbConnect();
+    // Explicit creation avoids reusing an init promise rejected at import time.
+    // The unique index must exist before concurrent upserts enter a transaction.
+    await ShiftDayOverride.createCollection();
+    await ShiftDayOverride.createIndexes();
+    const result = await ShiftDayOverride.db.transaction(async session => {
       const checkedRows = [];
       // Lock in stable order and validate the entire group before writing any
       // schedules. All employee corrections commit or roll back together.
@@ -183,20 +187,15 @@ export async function POST(req) {
       }
       results.push({ userId, override: record, schedule: checked.snapshot });
       }
-      const payrollGroups = new Map();
+      const payrollsPendingRerun = new Set();
       for (const { userId, checked } of checkedRows) {
         for (const payroll of checked.payrolls) {
-          if (!payrollGroups.has(payroll.month)) payrollGroups.set(payroll.month, new Set());
-          payrollGroups.get(payroll.month).add(userId);
+          payrollsPendingRerun.add(`${userId}|${payroll.month}`);
         }
       }
-      let payrollsUpdated = 0;
-      for (const [month, group] of payrollGroups) {
-        const summary = await runPayrollForMonth({ month, userIds: [...group], actor: user, force: true, session });
-        if (summary.processed !== group.size || summary.skipped.length) reject('Payroll could not be recalculated for every employee. No changes were saved.');
-        payrollsUpdated += summary.processed;
-      }
-      return bulk ? { results, updated: results.length, payrollsUpdated } : { ...results[0], payrollsUpdated };
+      // Payroll is rerun separately by the administrator after the shift save.
+      const payrollSummary = { payrollsUpdated: 0, payrollsPendingRerun: payrollsPendingRerun.size };
+      return bulk ? { results, updated: results.length, ...payrollSummary } : { ...results[0], ...payrollSummary };
     });
     return ok(result);
   } catch (e) { return fail(e.code === 11000 ? 'The schedule changed. Refresh and try again.' : e.message, e.status || (e.code === 11000 ? 409 : 500)); }

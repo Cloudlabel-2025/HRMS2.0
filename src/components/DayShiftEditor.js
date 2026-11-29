@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '@/lib/api';
 
@@ -18,6 +18,9 @@ export default function DayShiftEditor({ date, onSaved }) {
   const [message, setMessage] = useState('');
   const [reload, setReload] = useState(0);
   const [toast, setToast] = useState(null);
+  const applyStatusId = useId();
+  const blockedEmployees = (preview?.results || []).filter(row => row.error);
+  const reasonValid = reason.trim().length >= 5;
 
   useEffect(() => {
     if (!toast) return;
@@ -53,15 +56,15 @@ export default function DayShiftEditor({ date, onSaved }) {
     try {
       const saved = await api.post('/api/shifts/day', { userIds: employeeIds, date, shiftId, action, reason,
         previews: preview.results.map(({ userId, revision, previewToken }) => ({ userId, revision, previewToken })) });
-      const payrollMessage = saved.payrollsUpdated ? ` ${saved.payrollsUpdated} payroll record(s) recalculated as drafts for review.` : '';
-      if (saved.payrollsUpdated > 0) setToast({ type: 'success', message: `Payroll rerun completed — ${saved.payrollsUpdated} record(s) recalculated as drafts for review.` });
+      const payrollMessage = saved.payrollsPendingRerun ? ` Rerun payroll manually for the ${saved.payrollsPendingRerun} affected payroll record(s).` : '';
+      setToast({ type: 'success', message: `Shift ${action === 'cancel' ? 'override cancelled' : 'saved'} successfully.${payrollMessage}` });
       setMessage((action === 'cancel' ? `Overrides cancelled for ${employeeIds.length} employee(s). Normal schedules apply.` : `Shift saved for ${employeeIds.length} employee(s) for ${date} only.`) + payrollMessage);
       setPreview(null); setReload(value => value + 1);
       onSaved?.();
     } catch (e) {
       const reason = e.message || 'An unexpected error occurred.';
       setError(reason); setPreview(null);
-      setToast({ type: 'error', message: `Shift change / payroll rerun failed: ${reason}` });
+      setToast({ type: 'error', message: `Shift change failed: ${reason}` });
     }
     finally { setBusy(false); }
   };
@@ -96,7 +99,7 @@ export default function DayShiftEditor({ date, onSaved }) {
         </div>
       </fieldset>
       {data && <>
-        {date < data.today && <p className="small text-muted">Past-date changes recalculate completed attendance and rerun existing payroll for the affected period as drafts. Permission requests and pending attendance corrections must be reconciled first.</p>}
+        {date < data.today && <p className="small text-muted">Past-date changes recalculate completed attendance. Rerun payroll manually after saving the shift change. Permission requests and pending attendance corrections must be reconciled first.</p>}
         {employeeIds.length === 1 && <p className="small mb-2"><strong>{data.override?.status === 'active' ? 'Day override' : 'Normal schedule'}:</strong> {timing(data.schedule)}</p>}
         {!data.editable ? <p className="text-muted small mb-0">Today may have active attendance. Choose a completed past date or a future date.</p> : <>
           <label className="form-label">Replacement shift or mini shift
@@ -105,8 +108,8 @@ export default function DayShiftEditor({ date, onSaved }) {
               {data.shifts.map(shift => <option key={shift._id} value={shift._id}>{shift.parentShiftId ? 'Mini shift · ' : ''}{shift.name} ({shift.startTime}–{shift.endTime})</option>)}
             </select>
           </label>
-          <label className="form-label">Reason
-            <textarea className="form-control" value={reason} disabled={busy} maxLength={500} onChange={e => setReason(e.target.value)} />
+          <label className="form-label">Reason (required, 5–500 characters)
+            <textarea className="form-control" value={reason} disabled={busy} required minLength={5} maxLength={500} onChange={e => setReason(e.target.value)} />
           </label>
           <div className="d-flex gap-2 flex-wrap">
             <button className="btn btn-outline-primary btn-sm" disabled={busy || !shiftId} onClick={() => check('replace')}>Preview change</button>
@@ -119,7 +122,7 @@ export default function DayShiftEditor({ date, onSaved }) {
               {row.error ? <p role="alert" className="text-danger small mb-1">{row.error}</p> : <>
             <p className="small mb-1">{timing(row.schedule)}</p>
             <p className="small my-2">{row.date} · {row.timezone} · Expected work: {row.schedule?.expectedHours || 0} minutes. Applies to this day only.</p>
-            {!!row.payrolls?.length && <p className="small fw-semibold">Payroll {row.payrolls.map(payroll => `${payroll.month} (${payroll.status})`).join(', ')} will be recalculated and returned to draft for review.</p>}
+            {!!row.payrolls?.length && <p className="small fw-semibold">Payroll {row.payrolls.map(payroll => `${payroll.month} (${payroll.status})`).join(', ')} must be rerun manually after saving this change.</p>}
             {row.attendance && <div className="small mb-2">
               <p>Recorded clock times and leave balances are preserved. Attendance will be recalculated:</p>
               <table className="table table-sm"><thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead><tbody>
@@ -129,7 +132,18 @@ export default function DayShiftEditor({ date, onSaved }) {
             </div>}
               </>}
             </div>)}
-            <button className="btn btn-primary btn-sm" disabled={busy || !preview.canApply || reason.trim().length < 5} onClick={save}>{busy ? 'Saving…' : action === 'cancel' ? `Cancel for ${employeeIds.length} employee(s)` : `Apply to ${employeeIds.length} employee(s)`}</button>
+            <div id={applyStatusId}>
+              {blockedEmployees.length > 0 && <div role="alert" className="alert alert-warning mt-3 mb-2">
+                <p className="fw-semibold mb-1">Cannot apply: {blockedEmployees.length} of {employeeIds.length} selected employees need attention.</p>
+                <ul className="small mb-2">{blockedEmployees.map(row => <li key={row.userId}>
+                  <strong>{row.name || employees.find(employee => employee._id === row.userId)?.name || row.userId}:</strong> {row.error}
+                </li>)}</ul>
+                <p className="small mb-0">Resolve these issues, or deselect the listed employees and preview again. No changes have been saved.</p>
+              </div>}
+              {!reasonValid && <p className="text-danger small mb-2">Enter a reason of at least 5 characters to enable Apply.</p>}
+              {preview.canApply && reasonValid && <p className="small mb-2">All {employeeIds.length} selected employees passed validation. Ready to {action === 'cancel' ? 'cancel' : 'apply'}.</p>}
+            </div>
+            <button type="button" className="btn btn-primary btn-sm" aria-describedby={applyStatusId} disabled={busy || !preview.canApply || !reasonValid} onClick={save}>{busy ? 'Saving…' : action === 'cancel' ? `Cancel for ${employeeIds.length} employee(s)` : `Apply to ${employeeIds.length} employee(s)`}</button>
           </div>}
         </>}
       </>}
