@@ -13,7 +13,9 @@ export async function GET(req) {
     const month = searchParams.get('month'); // 'YYYY-MM'
 
     let query = {};
-    if (!['super_admin','admin_full'].includes(user.role)) query.userId = user._id;
+    // Personal payslips stay self-scoped even for payroll administrators.
+    // Managers never inherit department/team-wide salary visibility.
+    if (searchParams.get('scope') === 'my' || !['super_admin','admin_full'].includes(user.role)) query.userId = user._id;
     if (month) query.month = month;
 
     const payrolls = await Payroll.find(query)

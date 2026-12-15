@@ -18,9 +18,11 @@ const fmt = (n) => n != null ? `₹${Number(n).toLocaleString('en-IN')}` : '—'
 export default function PayrollPage() {
   const { user } = useAuth();
   const { settings } = useSettings();
-  const [tab, setTab] = useState('register');
+  const [tab, setTab] = useState(() => ['super_admin', 'admin_full'].includes(user?.role) ? 'register' : 'myslip');
   const [month, setMonth] = useState(MONTHS[0]);
   const [payrolls, setPayrolls] = useState([]);
+  const [myPayrolls, setMyPayrolls] = useState([]);
+  const [downloadingSlip, setDownloadingSlip] = useState(null);
   const [structures, setStructures] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -34,6 +36,8 @@ export default function PayrollPage() {
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
   const exportInFlight = useRef(false);
+  const loadVersion = useRef(0);
+  const initialPersonalMonth = useRef(null);
   useEffect(() => () => clearTimeout(toastTimer.current), []);
   const [registerPage, setRegisterPage] = useState(1);
   const [structurePage, setStructurePage] = useState(1);
@@ -55,6 +59,7 @@ export default function PayrollPage() {
     toastTimer.current = setTimeout(() => setToast(null), type === 'error' ? 8000 : 5000);
   };
   const isAdmin = ['super_admin', 'admin_full'].includes(user?.role);
+  useEffect(() => { if (!isAdmin) setTab('myslip'); }, [isAdmin]);
 
   const logAlertCancel = (details) => {
     api.post('/api/audit/action', { action: 'Payroll Alert Dismissed', module: 'Payroll', details, severity: 'medium' }).catch(() => {});
@@ -100,26 +105,42 @@ export default function PayrollPage() {
   };
 
   const load = async () => {
+    const version = ++loadVersion.current;
     setLoading(true);
     try {
-      const [p, s, e, r] = await Promise.all([
-        api.get(`/api/payroll?month=${month}`),
+      const [p, s, e, r, personal] = await Promise.all([
+        isAdmin ? api.get(`/api/payroll?month=${month}`) : Promise.resolve([]),
         isAdmin ? api.get('/api/payroll/structure') : Promise.resolve([]),
         isAdmin ? api.get('/api/employees') : Promise.resolve([]),
         isAdmin ? api.get('/api/payroll/rules') : Promise.resolve([]),
+        api.get('/api/payroll?scope=my'),
       ]);
+      if (version !== loadVersion.current) return;
       setPayrolls(Array.isArray(p) ? p : []);
+      const own = Array.isArray(personal) ? personal : [];
+      setMyPayrolls(own);
       setStructures(Array.isArray(s) ? s : []);
       setEmployees(Array.isArray(e) ? e : []);
       setRules(Array.isArray(r) ? r : []);
     } catch (e) {
-      showToast(e.message, 'error');
+      if (version === loadVersion.current) showToast(e.message, 'error');
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   };
 
-  useEffect(() => { if (user) load(); }, [user, month]);
+  useEffect(() => {
+    if (user) load();
+    return () => { loadVersion.current++; };
+  }, [user, month]);
+
+  useEffect(() => {
+    const userId = String(user?.id || user?._id || '');
+    if ((!isAdmin || tab === 'myslip') && myPayrolls.length && initialPersonalMonth.current !== userId) {
+      initialPersonalMonth.current = userId;
+      if (!myPayrolls.some(slip => slip.month === month)) setMonth(myPayrolls[0].month);
+    }
+  }, [isAdmin, tab, myPayrolls, month, user?.id, user?._id]);
 
   const handleExportExcel = async (silent = false) => {
     if (exportInFlight.current) return;
@@ -193,56 +214,19 @@ export default function PayrollPage() {
     doRun();
   };
 
-  const printPayslip = (slip, empName) => {
-    const w = window.open('', '_blank', 'width=800,height=700');
-    const fmt = n => n != null ? `₹${Number(n).toLocaleString('en-IN')}` : '—';
-    w.document.write(`<!DOCTYPE html><html><head><title>Payslip - ${empName}</title><style>
-      body{font-family:Arial,sans-serif;max-width:700px;margin:40px auto;color:#1e293b;}
-      h2{margin:0;}  .row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #f1f5f9;font-size:14px;}
-      .gross{font-weight:700;color:#10b981;} .ded{color:#ef4444;} .net{font-size:18px;font-weight:800;color:#3b82f6;}
-      .box{background:#f8fafc;border-radius:10px;padding:16px;margin:12px 0;}
-      .header{display:flex;justify-content:space-between;margin-bottom:24px;padding-bottom:16px;border-bottom:2px solid #e2e8f0;}
-      @media print{body{margin:16px;}button{display:none;}}
-    </style></head><body>
-      <div class='header'><div><h2>HRMS Pro</h2><div style='font-size:12px;color:#64748b'>Enterprise HR Platform</div></div><div style='text-align:right'><div style='font-weight:700;font-size:16px'>PAYSLIP</div><div style='font-size:12px;color:#64748b'>${slip.month}</div></div></div>
-      <div class='box'>
-        <div class='row'><span style='color:#64748b'>Employee</span><span style='font-weight:600'>${empName}</span></div>
-        <div class='row'><span style='color:#64748b'>Pay Period</span><span style='font-weight:600'>${slip.cycleLabel || slip.month}</span></div>
-        <div class='row'><span style='color:#64748b'>Days Present (credit)</span><span>${slip.presentDays ?? '—'}</span></div>
-        <div class='row'><span style='color:#64748b'>Days Worked</span><span>${slip.daysWorked ?? '—'}</span></div>
-        <div class='row'><span style='color:#64748b'>Absent Days</span><span>${slip.absentDays ?? '—'}</span></div>
-        ${(slip.lateLopDays > 0) ? `<div class='row'><span style='color:#64748b'>Late LOP Days</span><span>${slip.lateLopDays}<span style='font-size:11px'> (${slip.slightLateDays || 0} late × 0.5${(slip.pastThresholdLateDays || 0) > 0 ? `, ${slip.pastThresholdLateDays} past half-day × 1.0` : ''})</span></span></div>` : ''}
-        <div class='row'><span style='color:#64748b'>Paid Leave Days</span><span>${slip.paidLeaveDays ?? '—'}${slip.unpaidLeaveDays ? ` <span style='font-size:11px'>(+${slip.unpaidLeaveDays} unpaid)</span>` : ''}</span></div>
-        <div class='row'><span style='color:#64748b'>Holidays / Week-offs</span><span>${((slip.holidayDays || 0) + (slip.weeklyOffDays || 0)) || '—'}</span></div>
-        <div class='row'><span style='color:#64748b'>LOP Days</span><span>${slip.effectiveLopDays ?? slip.lopDays ?? 0}${(slip.graceDaysApplied > 0) ? ` (${slip.lopDays || 0} raw, ${slip.graceDaysApplied} grace)` : ''}${(slip.retroLopDays > 0) ? ` + ${slip.retroLopDays} retro` : ''}</span></div>
-        <div class='row'><span style='color:#64748b;font-size:11px'>LOP calculation</span><span style='font-size:11px'>₹${slip.salaryPerDay || 0} × ${(slip.effectiveLopDays ?? slip.lopDays ?? 0)} day(s)${(slip.retroLopDays > 0) ? ` + ${slip.retroLopDays} retro` : ''}</span></div>
-        <div class='row' style='border-top:1px solid #e2e8f0;margin-top:6px;padding-top:6px'><span style='font-weight:600'>Payable Days</span><span style='font-weight:700'>${slip.payableDays ?? Math.max(0, (slip.workingDays || 0) - (slip.effectiveLopDays ?? slip.lopDays ?? 0) - (slip.retroLopDays || 0))}</span></div>
-      </div>
-      <div style='display:flex;gap:12px'>
-        <div class='box' style='flex:1'>
-          <div style='font-weight:700;font-size:13px;color:#10b981;margin-bottom:10px'>EARNINGS</div>
-          <div class='row'><span style='color:#64748b'>Monthly Gross</span><span>${fmt(slip.monthlyGross)}</span></div>
-          <div class='row'><span style='color:#64748b'>Basic Pay</span><span>${fmt(slip.basicPay)}</span></div>
-          <div class='row'><span style='color:#64748b'>HRA</span><span>${fmt(slip.hra)}</span></div>
-          <div class='row'><span style='color:#64748b'>Dearness Allowance</span><span>${fmt(slip.dearnessAllowance)}</span></div>
-          <div class='row'><span style='color:#64748b'>Conveyance Allowance</span><span>${fmt(slip.conveyanceAllowance)}</span></div>
-          <div class='row'><span style='color:#64748b'>Medical Allowance</span><span>${fmt(slip.medicalAllowance)}</span></div>
-        </div>
-        <div class='box' style='flex:1'>
-          <div style='font-weight:700;font-size:13px;color:#ef4444;margin-bottom:10px'>DEDUCTIONS</div>
-          <div class='row ded'><span>EPFO</span><span>${fmt(slip.pf)}</span></div>
-          <div class='row ded'><span>ESI</span><span>${fmt(slip.esi)}</span></div>
-          <div class='row ded'><span>Loss of Pay</span><span>${fmt(slip.lossOfPay)}</span></div>
-          ${(slip.retroLopDays > 0) ? `<div class='row ded'><span>Retro LOP Adj.</span><span>${fmt((slip.salaryPerDay || 0) * slip.retroLopDays)}</span></div>` : ''}
-          <div class='row ded'><span>Total Deductions</span><span>${fmt(slip.totalDeductions)}</span></div>
-        </div>
-      </div>
-      <div class='box' style='margin-top:12px;display:flex;justify-content:space-between;align-items:center'>
-        <span style='font-size:15px;font-weight:700'>NET PAY</span><span class='net'>${fmt(slip.netPay)}</span>
-      </div>
-      <div style='text-align:center;margin-top:24px'><button onclick='window.print()' style='background:#3b82f6;color:#fff;border:none;padding:10px 32px;border-radius:8px;font-size:14px;cursor:pointer'>Print / Save as PDF</button></div>
-    </body></html>`);
-    w.document.close();
+  const downloadPayslip = async (slip, employee) => {
+    if (downloadingSlip) return;
+    setDownloadingSlip(slip._id);
+    try {
+      const { buildPayslipPdf } = await import('@/lib/payslip-export');
+      const { doc, filename } = await buildPayslipPdf(slip, employee, settings);
+      doc.save(filename);
+      showToast('Payslip PDF download started');
+    } catch (error) {
+      showToast('Payslip download failed: ' + error.message, 'error');
+    } finally {
+      setDownloadingSlip(null);
+    }
   };
 
   const saveStructure = async () => {
@@ -294,7 +278,9 @@ export default function PayrollPage() {
     return new Date().toISOString().slice(0, 10) > cycEnd;
   }, [month, settings.payrollEndDay]);
 
-  const mySlip = !isAdmin && payrolls.length > 0 ? payrolls[0] : null;
+  const mySlip = myPayrolls.find(slip => slip.month === month &&
+    String(slip.userId?._id || slip.userId) === String(user?.id || user?._id)) || null;
+  const availableMonths = [...new Set([...MONTHS, ...myPayrolls.map(slip => slip.month)])].sort().reverse();
   const totalNet = payrolls.reduce((s, p) => s + (p.netPay || 0), 0);
   const cycleEndLabel = useMemo(() => {
     const [y, m] = month.split('-').map(Number);
@@ -305,7 +291,7 @@ export default function PayrollPage() {
   }, [month, settings.payrollEndDay, payrolls]);
 
   return (
-    <AppShell title="Payroll">
+    <AppShell title={isAdmin ? 'Payroll' : 'My Payslip'}>
       {toast && <div className="toast-container-custom"><div className={`toast-custom ${toast.type}`}><i className={`bi ${toast.type === 'success' ? 'bi-check-circle' : 'bi-exclamation-circle'} me-2`} />{toast.msg}</div></div>}
       <PayrollAlertModal
         open={!!alert}
@@ -321,10 +307,10 @@ export default function PayrollPage() {
       />
 
       <div className="page-header">
-        <div><h4>Payroll Management</h4><p>Salary processing, payslips, and statutory deductions</p></div>
+        <div><h4>{isAdmin ? 'Payroll Management' : 'My Payslip'}</h4><p>{isAdmin ? 'Salary processing, payslips, and statutory deductions' : 'View and download your salary slips'}</p></div>
         <div style={{ display: 'flex', gap: 8 }}>
           <select className="form-select" style={{ width: 160, fontSize: 13 }} value={month} onChange={e => setMonth(e.target.value)}>
-            {MONTHS.map(m => <option key={m} value={m}>{m}</option>)}
+            {availableMonths.map(m => <option key={m} value={m}>{m}</option>)}
           </select>
           {isAdmin && <>
             <button className="btn btn-outline-secondary" onClick={() => handleExportExcel()} disabled={exporting || running} title="Download payroll Excel report (summary + per-date LOP)">
@@ -416,7 +402,7 @@ export default function PayrollPage() {
                         <td>
                           <div style={{ display: 'flex', gap: 4 }}>
                             <button className="btn btn-sm btn-outline-primary" style={{ fontSize: 11, padding: '3px 8px' }} onClick={() => setShowSlip(p)}><i className="bi bi-eye me-1" />View</button>
-                            <button className="btn btn-sm btn-outline-success" style={{ fontSize: 11, padding: '3px 8px' }} onClick={() => printPayslip(p, p.userId?.name)}><i className="bi bi-printer me-1" />PDF</button>
+                            <button className="btn btn-sm btn-outline-success" style={{ fontSize: 11, padding: '3px 8px' }} disabled={!!downloadingSlip} onClick={() => downloadPayslip(p, p.userId)}><i className="bi bi-download me-1" />{downloadingSlip === p._id ? 'Downloading...' : 'PDF'}</button>
                           </div>
                         </td>
                       </tr>
@@ -443,7 +429,7 @@ export default function PayrollPage() {
                   <div className="card p-4">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24, paddingBottom: 20, borderBottom: '2px solid #f1f5f9' }}>
                       <div><h5 style={{ fontWeight: 800, margin: 0 }}>HRMS Pro</h5><div style={{ fontSize: 12, color: '#64748b' }}>Enterprise HR Platform</div></div>
-                      <div style={{ textAlign: 'right' }}><div style={{ fontWeight: 700, fontSize: 16 }}>PAYSLIP</div><div style={{ fontSize: 12, color: '#64748b' }}>{mySlip.month}</div></div>
+                      <div style={{ textAlign: 'right' }}><div style={{ fontWeight: 700, fontSize: 16 }}>PAYSLIP</div><div style={{ fontSize: 12, color: '#64748b' }}>{mySlip.month}</div><span className={`badge ${mySlip.status === 'finalized' ? 'status-approved' : 'status-pending'}`} style={{ marginTop: 6 }}>{mySlip.status}</span></div>
                     </div>
                     <div className="row mb-4">
                       <div className="col-6">
@@ -477,15 +463,16 @@ export default function PayrollPage() {
                     <div style={{ background: 'linear-gradient(135deg,#3b82f6,#1e293b)', borderRadius: 12, padding: '20px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#fff' }}>
                       <div><div style={{ fontSize: 12, opacity: 0.8 }}>NET PAY</div><div style={{ fontSize: 28, fontWeight: 800 }}>{fmt(mySlip.netPay)}</div></div>
                       <button
-                        onClick={() => printPayslip(mySlip, user?.name)}
+                        disabled={!!downloadingSlip}
+                        onClick={() => downloadPayslip(mySlip, user)}
                         style={{ background: 'rgba(255,255,255,0.2)', border: '1px solid rgba(255,255,255,0.4)', color: '#fff', borderRadius: 8, padding: '8px 18px', fontSize: 13, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}
                       >
-                        <i className="bi bi-printer" /> Print / PDF
+                        <i className="bi bi-download" /> {downloadingSlip === mySlip._id ? 'Downloading...' : 'Download PDF'}
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <div className="card p-5"><div className="empty-state"><i className="bi bi-cash-stack" /><h6>No payslip available for {month}</h6><p>Contact HR if you believe this is an error.</p></div></div>
+                  <div className="card p-5"><div className="empty-state"><i className="bi bi-cash-stack" /><h6>No payslip available for {month}</h6><p>{myPayrolls.length ? 'Select a month with an available payslip, or contact HR about this period.' : 'Contact HR if you believe this is an error.'}</p></div></div>
                 )}
               </div>
             </div>
@@ -572,7 +559,7 @@ export default function PayrollPage() {
                   <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>{showSlip.cycleLabel || showSlip.month}</div>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn btn-sm btn-outline-success" onClick={() => printPayslip(showSlip, showSlip.userId?.name)}><i className="bi bi-printer me-1" />PDF</button>
+                  <button className="btn btn-sm btn-outline-success" disabled={!!downloadingSlip} onClick={() => downloadPayslip(showSlip, showSlip.userId)}><i className="bi bi-download me-1" />{downloadingSlip === showSlip._id ? 'Downloading...' : 'PDF'}</button>
                   <button className="btn-close" onClick={() => setShowSlip(null)} />
                 </div>
               </div>
