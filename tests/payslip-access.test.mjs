@@ -97,7 +97,7 @@ test('payslip download generates a PDF with dynamic components, bonuses and a sa
 // Execute the actual client component and settle its effects without a browser
 // or live credentials. API data contains another employee first to catch an
 // administrator accidentally viewing the first payroll instead of their own.
-async function mountPayroll(role) {
+async function mountPayroll(role, search = '') {
   const require = createRequire(import.meta.url);
   const swc = require('next/dist/build/swc');
   await swc.loadBindings();
@@ -147,7 +147,7 @@ async function mountPayroll(role) {
   };
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : ['2026-12-15T12:00:00Z'])); } }
   const module = { exports: {} };
-  const context = vm.createContext({ module, exports: module.exports, Date: Clock, console, setTimeout: () => 0, clearTimeout() {},
+  const context = vm.createContext({ module, exports: module.exports, Date: Clock, console, URLSearchParams, window: { location: { search } }, setTimeout: () => 0, clearTimeout() {},
     require: name => { assert.ok(dependencies[name], name); return dependencies[name]; },
   });
   new vm.Script(code, { filename }).runInContext(context);
@@ -197,3 +197,48 @@ test('administrator My Payslip shows their own record instead of an empty card o
   assert.ok(!html.includes('Other Employee'));
   assert.ok(!html.includes('₹99,999'));
 });
+
+test('dashboard link opens the administrator personal payslip tab for the linked month', async () => {
+  const page = await mountPayroll('admin_full', '?view=myslip&month=2025-07');
+  const html = page.html();
+  assert.ok(html.includes('Download PDF'));
+  assert.ok(html.includes('₹9,000'));
+  assert.ok(!html.includes('Other Employee'));
+});
+
+for (const role of ['team_admin', 'team_lead', 'admin_full', 'employee']) {
+  test(`${role} dashboard fetches the latest personal payslip, never a team or company slip`, async () => {
+    let payrollQuery, payrollSort, payrollFields;
+    const query = data => ({
+      populate() { return this; }, select() { return this; }, sort() { return this; }, limit() { return this; },
+      lean: async () => data, then: (resolve, reject) => Promise.resolve(data).then(resolve, reject),
+    });
+    const empty = { find: () => query([]), countDocuments: async () => 0 };
+    const route = await loadRoute('src/app/api/dashboard/route.js', role, {
+      '@/lib/db': { default: async () => {} },
+      '@/lib/models/Attendance': { default: empty },
+      '@/lib/models/Leave': { default: empty },
+      '@/lib/models/User': { default: empty },
+      '@/lib/models/Task': { Task: empty },
+      '@/lib/models/Payroll': { Payroll: { findOne: filter => {
+        payrollQuery = filter;
+        return { sort(order) { payrollSort = order; return this; }, select(fields) {
+          payrollFields = fields;
+          return Promise.resolve({ netPay: 9500, month: '2026-11' });
+        } };
+      } } },
+      '@/lib/models/index': { Announcement: empty, Employee: empty, Shift: empty, SelfServiceRequest: empty, AttendanceRegularization: empty },
+      '@/lib/rbac': { getAccessibleDepartments: async () => null, getDepartmentUserIds: async () => [ownerId] },
+      '@/lib/timezone': { getTzTime: async () => new Date() },
+      '@/lib/shift-utils': { loadDayOverrides: async () => new Map() },
+    });
+    const result = await route.GET(new Request('https://hrms.example/api/dashboard'));
+    assert.equal(result.status, 200);
+    assert.equal(payrollQuery.userId, ownerId);
+    assert.equal(Object.keys(payrollQuery).length, 1);
+    assert.equal(payrollSort.month, -1);
+    assert.equal(payrollFields, 'netPay month');
+    assert.equal(result.data.lastPayslip.net, 9500);
+    assert.equal(result.data.lastPayslip.month, '2026-11');
+  });
+}

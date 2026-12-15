@@ -60,6 +60,13 @@ export default function PayrollPage() {
   };
   const isAdmin = ['super_admin', 'admin_full'].includes(user?.role);
   useEffect(() => { if (!isAdmin) setTab('myslip'); }, [isAdmin]);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') !== 'myslip') return;
+    setTab('myslip');
+    const requestedMonth = params.get('month');
+    if (/^\d{4}-\d{2}$/.test(requestedMonth || '')) setMonth(requestedMonth);
+  }, []);
 
   const logAlertCancel = (details) => {
     api.post('/api/audit/action', { action: 'Payroll Alert Dismissed', module: 'Payroll', details, severity: 'medium' }).catch(() => {});

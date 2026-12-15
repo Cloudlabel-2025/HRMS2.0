@@ -179,6 +179,14 @@ export default function DashboardPage() {
   const isTeamLead  = role === 'team_lead';
   const isTeamAdmin = role === 'team_admin';
   const isRecruiter = role === 'recruiter';
+  const showPersonalPayslip = ['admin_full', 'team_lead', 'team_admin'].includes(role);
+  const payslipCard = {
+    label: 'Last Payslip',
+    value: stats?.lastPayslip ? `₹${Number(stats.lastPayslip.net || 0).toLocaleString('en-IN')}` : '—',
+    detail: stats?.lastPayslip?.month || 'No payslip available yet',
+    icon: 'bi-cash-stack', color: '#8b5cf6',
+  };
+  const myPayslipHref = `/payroll?view=myslip${stats?.lastPayslip?.month ? `&month=${encodeURIComponent(stats.lastPayslip.month)}` : ''}`;
 
   const statCards = stats ? (
     isAdmin ? [
@@ -205,9 +213,10 @@ export default function DashboardPage() {
       { label: 'Days Present',     value: stats.myAttendanceThisMonth, icon: 'bi-calendar2-check', color: '#10b981' },
       { label: 'Leave Balance',    value: stats.myLeaveBalance,  icon: 'bi-calendar-check', color: '#3b82f6' },
       { label: 'Pending Tasks',    value: stats.myPendingTasks,  icon: 'bi-check2-square',  color: '#f59e0b' },
-      { label: 'Last Payslip',     value: stats.lastPayslip ? `₹${stats.lastPayslip.net?.toLocaleString('en-IN')}` : '—', icon: 'bi-cash-stack', color: '#8b5cf6' },
+      payslipCard,
     ]
   ) : [];
+  if (stats && showPersonalPayslip) statCards.push(payslipCard);
 
   const statCardRoutes = {
     'Total Employees': '/employees',
@@ -223,7 +232,7 @@ export default function DashboardPage() {
     'Team Tasks': '/tasks',
     'Pending Tasks': '/tasks',
     'Open Positions': '/recruitment',
-    'Last Payslip': '/payroll',
+    'Last Payslip': myPayslipHref,
   };
 
   // Quick actions based on role
@@ -244,6 +253,7 @@ export default function DashboardPage() {
     { icon: 'bi-shield-check', label: 'Request Permission', color: '#10b981', onClick: () => setShowPermissionModal(true) },
     { icon: 'bi-person-badge', label: 'My Profile', color: '#8b5cf6', href: '/self-service' },
   ];
+  if (showPersonalPayslip) quickActions.push({ icon: 'bi-receipt', label: 'My Payslip', color: '#8b5cf6', href: myPayslipHref });
 
   const currentAnnouncement = announcementQueue[0];
 
@@ -565,6 +575,7 @@ export default function DashboardPage() {
                     <div>
                       <div style={{ fontSize: 12.5, color: '#64748b', fontWeight: 600, marginBottom: 6, letterSpacing: 0.2 }}>{s.label}</div>
                       <div style={{ fontSize: 28, fontWeight: 800, color: '#0f172a', lineHeight: 1, letterSpacing: '-0.02em' }}>{s.value ?? '—'}</div>
+                      {s.detail && <div style={{ fontSize: 12, color: '#64748b', marginTop: 8 }}>{s.detail}</div>}
                     </div>
                     <div className="stat-icon" style={{ background: `linear-gradient(135deg, ${s.color}18, ${s.color}08)`, border: `1px solid ${s.color}20` }}>
                       <i className={`bi ${s.icon}`} style={{ color: s.color }} />

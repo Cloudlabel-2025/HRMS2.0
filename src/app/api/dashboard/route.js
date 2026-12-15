@@ -336,8 +336,9 @@ export async function GET(req) {
     pendingTasks = buildPendingRows(worksheetRecords);
   }
 
-  const lastPayslip = isSelfRole
-    ? await Payroll.findOne({ userId: user._id }).sort({ createdAt: -1 })
+  const canViewOwnPayslip = isSelfRole || ['admin_full', 'team_lead', 'team_admin'].includes(role);
+  const lastPayslip = canViewOwnPayslip
+    ? await Payroll.findOne({ userId: user._id }).sort({ month: -1, createdAt: -1 }).select('netPay month')
     : null;
 
   // Pending timing (regularization) requests for the dashboard section
