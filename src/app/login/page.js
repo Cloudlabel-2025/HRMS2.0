@@ -2,11 +2,13 @@
 import { useState, useLayoutEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useAuth, isDevAdminEmail } from '@/lib/auth';
+import DesktopLoginFields from '@/components/DesktopLoginFields';
 
 export default function LoginPage() {
   const { login, user, loading: authLoading } = useAuth();
   const justLoggedIn = useRef(false);
   const [form, setForm] = useState({ email: '', password: '' });
+  const [desktopOptions, setDesktopOptions] = useState({ desktopPin: '', desktopServer: '' });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -70,7 +72,7 @@ export default function LoginPage() {
     e.preventDefault();
     setError('');
     setLoading(true);
-    const result = await login(form.email, form.password);
+    const result = await login(form.email, form.password, desktopOptions);
     setLoading(false);
     if (result.success) {
       justLoggedIn.current = true;
@@ -156,6 +158,15 @@ export default function LoginPage() {
               </div>
             </div>
 
+            <DesktopLoginFields options={desktopOptions} onChange={setDesktopOptions} busy={loading} onOffline={async () => {
+              setLoading(true); setError('');
+              try {
+                const result = await login('', '', { desktopOffline: true, desktopPin: desktopOptions.desktopPin });
+                if (result.success) { justLoggedIn.current = true; window.location.replace(result.user?.portalAccess === 'alumni' ? '/alumni' : '/dashboard'); }
+                else setError(result.error);
+              } catch (error) { setError(error.message); }
+              finally { setLoading(false); }
+            }} />
             <button type="submit" className="btn btn-primary w-100" disabled={loading} style={{ padding: '10px', fontWeight: 600 }} suppressHydrationWarning>
               {loading ? <><span className="spinner-border spinner-border-sm me-2" />Signing in...</> : 'Sign In'}
             </button>

@@ -18,12 +18,16 @@ export const desktopDaySchema = z.object({
     startTime: time, endTime: time.nullable(),
     status: z.enum(['pending', 'work_in_progress', 'completed', 'task_blocked', 'stopped']),
     remarks: z.string().max(2000).default(''),
+    carriedForward: z.boolean().optional(), completedAt: time.optional(),
+    completedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    tries: z.number().int().min(0).max(10000).optional(),
   }).strict()).max(200),
   breaks: z.array(z.object({
     type: z.string().min(1).max(50), name: z.string().max(100),
     ruleIdx: z.number().int().min(0).nullable(), start: time, end: time.nullable(),
   }).strict()).max(100),
   note: z.string().max(4000).default(''),
+  permissionEnd: time.optional(),
 }).strict();
 
 // Include only business fields when detecting a concurrent attendance edit.

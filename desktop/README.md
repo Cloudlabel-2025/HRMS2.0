@@ -1,50 +1,58 @@
-# HRMS Desktop for Windows
+# Current HRMS in a Windows EXE
 
-An employee workspace that runs from local files and stores work in SQLite. It does not load the live website inside a window. MongoDB remains central and is accessed only by authenticated server APIs. No MongoDB URI, JWT secret, SMTP password or `.env` file is included in the installer.
+The EXE packages the existing Next.js HRMS interface from `src/app` and `src/components`. It uses the same login, dashboard, sidebar, attendance worksheet and every existing module. There is no separate employee dashboard or duplicated frontend. Desktop-only additions are PIN/server fields on the existing login and local-storage status / Sync Now in the existing topbar. Normal web users do not see these controls.
 
-## Build and run
+## Storage and hosting
 
-Requirements: Windows x64, Node 22.13+ and npm. Install dependencies with `npm ci`.
+SQLite is not mandatory for an EXE. A purely online wrapper could omit it, and IndexedDB is another local-storage option. This implementation keeps SQLite because the requested offline attendance and reliable upload queue require durable local storage. SQLite stores data on disk; it does not require a MongoDB server on each employee's PC. It is not a replacement for central MongoDB.
+
+The EXE runs the compiled HRMS frontend locally through Next's standalone server on loopback. A protected loopback gateway handles API calls through encrypted SQLite or the original central APIs. MongoDB connections, signing secrets and email credentials remain central. The build excludes `.env` files and the UI process receives only a minimal environment without production credentials.
+
+The full interface and every existing module are available inside the EXE. Shared operations such as approvals, payroll, employee administration, recruitment and finance retain their existing online workflows and server permissions. They are not executed against a second local business database. Previously downloaded API views can be read offline. Unvisited views need an initial online load; this is not a claim that every administrative operation works disconnected.
+
+## Workflow
+
+1. Sign in on the existing HRMS login using your current credentials. Choose a 6–12 digit app PIN for offline unlock. Password setup, password recovery and required login actions use their original screens in the EXE.
+2. Unlock the saved account offline using that PIN. Cached access expires seven days after a successful authenticated sync. Your password is not saved.
+3. Use the existing attendance worksheet, task controls, breaks and notes. Its API saves write to local SQLite. The existing 800 ms task debounce and blur saves are retained. Clock timestamps preserve the original device instants.
+4. Clock-out persists the completed day and attempts uploading pending changes. Failed uploads remain on disk across restarts. Opening the app does not automatically upload unfinished attendance.
+5. Leave and permission requests save locally and attempt submission immediately. Offline requests are explicitly marked pending sync; they are not approved or delivered yet. They retry on Sync Now or network reconnection while the app is open. The central policy/date checks may reject a request that is no longer valid when it arrives.
+6. Sync Now flushes the current attendance worksheet, uploads the queue, downloads changes and refreshes the existing screens. It can upload an open day without clocking out. The next clock-out sends the next version.
+7. Other module actions use the original online endpoint immediately. Inputs are retained as local drafts on failure, with password/secret/token fields redacted. Payroll, approval and administrative commands are never blindly replayed after an outage: retry them in their original screen after checking current server data.
+
+The initial personal snapshot includes 90 days of attendance, up to 100 requests/tasks, 24 payslips, settings and schedules through the next 14 days. Other permitted views are cached as they are opened. Existing PDF/Excel/document exports and multipart uploads retain their original formats. The desktop attendance event stream is disabled; repeated frontend polling reads SQLite instead of repeatedly hitting cloud functions. Sync or a successful online mutation invalidates affected cached views.
+
+## Durability and conflicts
+
+- SQLite uses WAL and FULL synchronous writes. Records and queue payloads use authenticated AES-256-GCM encryption. A random encryption key is protected with Electron's asynchronous safeStorage API / Windows account protection.
+- Data lives under `%APPDATA%/HRMS Desktop/`, including `hrms.sqlite` and `storage.key`. Preserve both files. They are tied to the Windows account. Do not remove application data to resolve an upload problem.
+- Each queued operation has a durable immutable UUID. Business writes and its unique per-user receipt commit in a single MongoDB transaction. A lost response can be retried without creating another request. Receipts do not expire automatically.
+- Attendance uses the existing central shift, holiday, leave, permission and hours rules. Provisional local calculations reuse the existing pure helpers. Device clocks are not tamper-proof; central validation still applies.
+- A changed server attendance version blocks the upload and preserves the local day. Automatic absent placeholders created by the daily sweep can be replaced by subsequently uploaded offline work. Human corrections are never silently overwritten.
+- Team/admin views retain their server authorization and impersonation scope. Impersonation remains read-only. Cache namespaces are isolated by employee and impersonation, and a role/department scope change clears cached views during sync.
+- Sync status and conflicts are available beside Sync Now. Export a personal backup there for administrator reconciliation. Backups contain personal data and must be kept private.
+- The loopback gateway uses a random session capability, HttpOnly cookie and origin checks. Renderer code has no Node or direct database access.
+
+## Build and test
+
+For building, use Windows x64 with Node 22.17+ and npm. Install dependencies with `npm ci`. Employees installing the EXE do not need Node or MongoDB on their PCs.
 
 ```
-npm run desktop:dev
+npm run desktop:prepare
+npm run desktop:interface
 npm run desktop:test
 npm run desktop:build
 ```
 
-The installer is `desktop-release/HRMS-Desktop-Setup-1.0.0.exe`. The `win-unpacked/HRMS Desktop.exe` directory is also runnable. This initial installer is unsigned; a company code-signing certificate can be configured for distribution.
+`desktop:interface` builds the same Next.js source as the web app with standalone output and stages the compiled interface without private environment files. `desktop:dev` builds it and launches Electron. `desktop:build` creates `desktop-release/HRMS-Desktop-Setup-1.1.0.exe`; `win-unpacked/HRMS Desktop.exe` is runnable with its accompanying resources. The initial installer is unsigned.
 
-Deploy the web application with `/api/desktop/snapshot` and `/api/desktop/sync` before signing into the EXE. The default server is `https://hrms-2-0-one.vercel.app`; the online sign-in form accepts another HTTPS origin. MongoDB must support transactions (Atlas or a replica set).
+The default server is `https://hrms-2-0-one.vercel.app`. It can be changed on the existing login screen. Central hosting must be available, with `/api/desktop/snapshot` and `/api/desktop/sync` deployed, before the first online sign-in. MongoDB must support transactions, as Atlas does. Desktop storage reduces recurring cloud work but does not remove hosting costs, central data growth or scheduled jobs.
 
-## Employee workflow
-
-1. Sign in online using the existing employee email/password and choose a 6–12 digit app PIN. First-login password setup and required late-logout actions must be completed on the web application first.
-2. Unlock the downloaded account with the PIN while offline. Offline access expires seven days after the last successful authenticated sync. No password or central database credentials are saved locally.
-3. Clock in, record tasks, day notes and configured breaks. Edits save locally; typing is saved after a short 450 ms pause and before navigation/clock-out. The screen indicates when saving finishes.
-4. Clock out to save the completed day and attempt uploading pending attendance. If the server is unavailable, the saved queue remains on disk across restarts. Opening or unlocking does not upload unfinished attendance automatically.
-5. Leave and permission requests save locally and attempt submission immediately. Offline requests retry on unlock, when connectivity returns, or with Sync Now. Pending upload is distinct from a submitted/approved request. Server policy/date checks can reject an offline request if it is no longer valid when received.
-6. Sync Now sends all pending operations, including an open attendance day, and downloads updates. It does not create a clock-out. Later clock-out sends the next attendance revision.
-7. View local and downloaded attendance, assigned tasks, leave/permission status and personal payslips. Download payslip PDFs offline. Administrative modules and approvals remain in the web HRMS, reachable through Open web HRMS.
-
-The downloaded snapshot contains the employee's last 90 days of attendance, up to 100 leave requests/permissions/tasks, 24 payslips and schedules for yesterday through the next 14 days. Locally recorded days are retained. The app asks for a new sync when it has no downloaded schedule for a date. Attachments, profile administration, payroll execution and approval workflows remain online.
-
-## Durability, privacy and conflicts
-
-- SQLite uses WAL and FULL synchronous durability. Records, snapshots, PIN verification material and outbox payloads use AES-256-GCM; its random key is protected using Electron's asynchronous safeStorage API / Windows account protection. The database is under Electron's per-user `userData` directory, normally `%APPDATA%/HRMS Desktop/hrms.sqlite`. Preserve both `hrms.sqlite` and `storage.key`; they are not portable between Windows accounts. Do not delete application data to troubleshoot pending uploads.
-- Every upload is persisted with a random immutable operation ID before sending. Central business writes and its unique per-user receipt commit in one MongoDB transaction. Replaying after a lost response returns the receipt without creating a second request or rewriting attendance. Receipts do not expire automatically.
-- Server APIs verify active authentication on each sync and scope downloads to the signed-in employee, even for admins. PIN unlock is local access to cached data, not permission to bypass central authentication. Failed/expired/revoked central sessions cannot upload; sign in online again to renew them.
-- Attendance retains the original device timestamps and the central receipt time. Existing shift, holiday, leave, permission, break and payroll calculations remain authoritative. Device clocks are not tamper-proof; server checks reject future timestamps and impossible elapsed durations.
-- A server attendance version mismatch blocks the upload and keeps the original local copy. Export a personal JSON backup from History & sync for administrator reconciliation. The app never silently overwrites conflicting attendance. Backups intentionally contain personal records and should be kept private.
-- There is no 30-second cloud polling or attendance event stream in the desktop app. Sync is action-driven. Local storage reduces recurring server work but does not remove hosting costs or central storage growth. Automatic scheduled web jobs continue to run centrally.
-
-## Verification
-
-`tests/desktop.test.cjs` exercises real SQLite persistence/restarts, lost acknowledgements, clock-out/manual sync, request submission, account isolation, expiry and conflicts using a controlled transport. `tests/desktop-api.test.mjs` starts an isolated MongoDB replica set and exercises the actual route handlers, authorization, server calculations, replay receipts, conflicts and transaction rollback. Tests do not use production MongoDB data.
-
-A hidden Electron startup check is available after building the renderer:
+The test suite exercises SQLite restart durability, encryption, replay, actual MongoDB transactions, policy enforcement, the current-interface API adapter, binary/multipart compatibility and loopback access controls. Tests use synthetic data and an isolated MongoDB replica set.
 
 ```
 node node_modules/electron/cli.js desktop --desktop-smoke
+node node_modules/electron/cli.js desktop/test-current-interface.cjs
 ```
 
-It initializes Windows-encrypted SQLite, loads local assets and checks the preload bridge and sign-in screen without making a live login request.
+These launch hidden tests of the real compiled HRMS interface, including login, the original dashboard/sidebar, the original attendance worksheet, offline clock-out, Sync Now and payroll navigation. They do not sign into the live app or change live records.

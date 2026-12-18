@@ -473,6 +473,7 @@ export default function AttendancePage() {
   // Live per-employee refresh: listen for clock in/out events pushed by the
   // server and refresh only the affected data.
   useEffect(() => {
+    if (typeof window !== 'undefined' && window.hrms) return;
     if (!user) return;
     let es = null;
     let teamTimer = null;
@@ -848,6 +849,16 @@ export default function AttendancePage() {
       return false;
     }
   };
+
+  useEffect(() => {
+    if (!window.hrms) return;
+    const flush = event => {
+      if (!todayRecordRef.current?.clockIn || (!workProgressDirty && !isDirty)) return;
+      event.detail.waitUntil(saveWorkProgress().then(saved => { if (!saved) throw new Error('Save the attendance worksheet before syncing.'); }));
+    };
+    window.addEventListener('hrms-before-sync', flush);
+    return () => window.removeEventListener('hrms-before-sync', flush);
+  });
 
   const computeTries = (title) => {
     const existing = triesRef.current.get(String(title || '').trim()) || new Set();

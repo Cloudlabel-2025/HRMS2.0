@@ -9,10 +9,20 @@ files:
   - service.cjs
   - store.cjs
   - encryption.cjs
-  - ui/**/*
+  - interface-bridge.cjs
+  - interface-server.cjs
+  - gateway.cjs
+  - local-next.cjs
+  - shared.cjs
+  - '!**/node_modules/**'
   - package.json
+extraResources:
+  - from: desktop/interface
+    to: interface
 asar: true
 npmRebuild: false
+electronDist: node_modules/electron/dist
+afterPack: desktop/after-pack.cjs
 win:
   target:
     - target: nsis

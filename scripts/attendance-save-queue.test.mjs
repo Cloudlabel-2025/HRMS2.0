@@ -96,6 +96,9 @@ function pageHandlers(put) {
     workProgressSaveTimer: { current: null },
     attendanceSaveQueue: { current: createAttendanceSaveQueue() },
     api: { put },
+    // The extracted handler section also registers the desktop flush effect.
+    // Its UI lifecycle is covered by the Electron test; this harness tests saves.
+    useEffect: () => {},
     clearTimeout,
     setWorkProgressDirty: () => {},
     setIsDirty: () => {},

@@ -20,6 +20,7 @@ class LocalStore {
   list(owner, prefix) {
     return this.db.prepare('SELECT key,value FROM records WHERE owner=? AND substr(key,1,?)=? ORDER BY key DESC').all(owner, prefix.length, prefix).map(row => ({ key: row.key, value: this.codec.decode(row.value) }));
   }
+  removePrefix(owner, prefix) { this.db.prepare('DELETE FROM records WHERE owner=? AND substr(key,1,?)=?').run(owner, prefix.length, prefix); }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
@@ -35,6 +36,10 @@ class LocalStore {
   }
   finish(owner, id, result) {
     this.db.prepare("UPDATE outbox SET status='synced',error='',value=? WHERE owner=? AND id=?").run(this.codec.encode(result), owner, id);
+  }
+  operation(owner, id) {
+    const row = this.db.prepare('SELECT status,error,value FROM outbox WHERE owner=? AND id=?').get(owner, id);
+    return row ? { status: row.status, error: row.error, value: this.codec.decode(row.value) } : null;
   }
   failed(owner, id, error, blocked = false) {
     this.db.prepare('UPDATE outbox SET status=?,error=? WHERE owner=? AND id=?').run(blocked ? 'blocked' : 'pending', String(error).slice(0, 500), owner, id);

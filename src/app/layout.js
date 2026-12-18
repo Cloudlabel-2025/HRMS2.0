@@ -2,6 +2,7 @@ import './globals.css';
 import { Geist } from 'next/font/google';
 import { AuthProvider } from '@/lib/auth';
 import { SettingsProvider } from '@/lib/settings';
+import BootstrapClient from '@/components/BootstrapClient';
 
 const geist = Geist({
   subsets: ['latin'],
@@ -31,7 +32,7 @@ export default function RootLayout({ children }) {
             {children}
           </SettingsProvider>
         </AuthProvider>
-        <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" async />
+        <BootstrapClient />
       </body>
     </html>
   );

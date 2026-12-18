@@ -50,16 +50,16 @@ class DesktopService {
     await this.resetSession();
     const data = await this.request('/api/auth/login', 'POST', { email, password, clientTime: this.clock().toISOString() });
     if (!data.user?._id && !data.user?.id) throw new Error('Login did not return an employee account.');
-    if (data.isFirstLogin || data.user.portalAccess === 'alumni' || data.needsLateLogoutReason) throw new Error('Complete password setup or the required attendance action in the web app, then sign in here.');
+    this.lastLogin = data;
     const userId = String(data.user._id || data.user.id);
     const owner = createHash('sha256').update(this.server + '|' + userId).digest('hex');
     const salt = randomBytes(16).toString('hex');
     this.owner = owner;
     try {
-      const snapshot = await this.request('/api/desktop/snapshot');
+      const snapshot = data.user.portalAccess === 'alumni' ? { user: data.user, settings: {} } : await this.request('/api/desktop/snapshot');
       if (String(snapshot.user?._id) !== userId) throw new Error('The server returned another account.');
       this.store.transaction(() => {
-        this.store.put(owner, 'account', { user: snapshot.user, server: this.server, email: data.user.email || email, salt, pin: pinHash(pin, salt).toString('hex'), validUntil: new Date(this.clock().getTime() + 7 * 86400000).toISOString() });
+        this.store.put(owner, 'account', { user: { ...snapshot.user, portalAccess: data.user.portalAccess || 'hrms', visibleDepartments: data.user.visibleDepartments || [] }, server: this.server, email: data.user.email || email, salt, pin: pinHash(pin, salt).toString('hex'), validUntil: new Date(this.clock().getTime() + 7 * 86400000).toISOString() });
         this.store.put(owner, 'snapshot', snapshot);
         this.store.put('device', 'lastAccount', owner);
         this.store.put('device', 'server', this.server);
@@ -94,11 +94,11 @@ class DesktopService {
   }
   saveDay(day) { day.revision = (day.revision || 0) + 1; day.dirty = true; this.store.put(this.owner, 'day:' + day.date, day); }
   activeDay() { return this.store.list(this.owner, 'day:').map(row => row.value).find(day => day.clockInAt && !day.clockOutAt); }
-  clockIn({ reason = '' } = {}) {
+  clockIn({ reason = '', clientTime } = {}) {
     const { user } = this.account();
     if (user.role === 'super_admin') throw new Error('Employer accounts do not track attendance.');
     if (this.activeDay()) throw new Error('You already have an open attendance day.');
-    const instant = this.clock().toISOString(); const wall = this.wall(instant); const snapshot = this.getSnapshot();
+    const instant = clientTime ? new Date(clientTime).toISOString() : this.clock().toISOString(); const wall = this.wall(instant); const snapshot = this.getSnapshot();
     const yesterday = previousDate(wall.date); const previous = snapshot.schedules?.[yesterday];
     const date = previous?.endTime < previous?.startTime && wall.time < previous.endTime ? yesterday : wall.date;
     const shift = snapshot.schedules?.[date];
@@ -148,14 +148,21 @@ class DesktopService {
   queueDays() {
     for (const { value: day } of this.store.list(this.owner, 'day:')) {
       if (!day.dirty || this.store.pending(this.owner).some(row => row.kind === 'attendance' && row.meta.date === day.date)) continue;
-      const { date, clockInAt, clockOutAt, reason, baseUpdatedAt, workProgress, breaks, note } = day;
-      this.store.enqueue(this.owner, 'attendance', { date, clockInAt, clockOutAt, reason, baseUpdatedAt, workProgress, breaks, note }, { date, revision: day.revision });
+      const { date, clockInAt, clockOutAt, reason, baseUpdatedAt, note } = day;
+      const workProgress = (day.workProgress || []).filter(row => row.type === 'task').map(row => ({
+        type: 'task', taskDetails: row.taskDetails || '', startTime: row.startTime, endTime: row.endTime || null,
+        status: row.status || 'work_in_progress', remarks: row.remarks || '',
+        ...Object.fromEntries(['carriedForward','completedAt','completedDate','tries'].filter(key => row[key] != null && row[key] !== '').map(key => [key, row[key]])),
+      }));
+      const breaks = (day.breaks || []).map(row => ({ type: row.type, name: row.name || '', ruleIdx: row.ruleIdx ?? null, start: row.start, end: row.end || null }));
+      this.store.enqueue(this.owner, 'attendance', { date, clockInAt, clockOutAt, reason, baseUpdatedAt, workProgress, breaks, note,
+        ...(day.permissionEnd ? { permissionEnd: day.permissionEnd } : {}) }, { date, revision: day.revision });
     }
   }
-  async clockOut() {
+  async clockOut({ clientTime } = {}) {
     this.account(); const day = this.activeDay();
     if (!day) throw new Error('You are not clocked in.');
-    day.clockOutAt = this.clock().toISOString(); const end = this.wall(day.clockOutAt).time;
+    day.clockOutAt = clientTime ? new Date(clientTime).toISOString() : this.clock().toISOString(); const end = this.wall(day.clockOutAt).time;
     for (const row of day.workProgress) if (!row.endTime) { row.endTime = end; row.status = 'pending'; }
     for (const row of day.breaks) if (!row.end) row.end = end;
     this.store.transaction(() => { this.saveDay(day); this.queueDays(); });
@@ -167,7 +174,7 @@ class DesktopService {
     if (kind === 'permission') {
       if (payload.requestType !== 'permission' || !/^\d{4}-\d{2}-\d{2}$/.test(payload.payload?.date || '') || !/^\d{2}:\d{2}$/.test(payload.payload?.startTime || '') || !/^\d{2}:\d{2}$/.test(payload.payload?.endTime || '') || String(payload.reason || '').trim().length < 10 || String(payload.reason).length > 300) throw new Error('Enter a date, permission times and a reason of 10–300 characters.');
     } else if (!payload.typeCode || !/^\d{4}-\d{2}-\d{2}$/.test(payload.from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(payload.to || '') || payload.to < payload.from || String(payload.reason || '').trim().length < 5 || String(payload.reason).length > 500) throw new Error('Enter a leave type, valid dates and a reason of 5–500 characters.');
-    this.store.enqueue(this.owner, kind, clone(payload));
+    this.lastSubmissionId = this.store.enqueue(this.owner, kind, clone(payload));
     await this.sync({ requestsOnly: true }); return this.state();
   }
   async sync({ requestsOnly = false } = {}) {
@@ -211,7 +218,10 @@ class DesktopService {
       const snapshot = await this.request('/api/desktop/snapshot');
       if (String(snapshot.user?._id) !== String(account.user._id || account.user.id)) throw new Error('Account changed during sync.');
       this.store.put(this.owner, 'snapshot', snapshot);
-      account.user = snapshot.user;
+      const latestUser = { ...snapshot.user, portalAccess: remote.portalAccess || account.user.portalAccess || 'hrms', visibleDepartments: snapshot.user.visibleDepartments || remote.visibleDepartments || [] };
+      const scope = user => JSON.stringify([user.role, user.department, user.visibleDepartments || []]);
+      if (scope(account.user) !== scope(latestUser)) this.store.removePrefix(this.owner, 'api-cache:');
+      account.user = latestUser;
       account.validUntil = new Date(this.clock().getTime() + 7 * 86400000).toISOString();
       this.store.put(this.owner, 'account', account);
       if (!failed) this.store.put(this.owner, 'lastSync', this.clock().toISOString());

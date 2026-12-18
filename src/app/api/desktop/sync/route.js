@@ -14,6 +14,7 @@ import { POST as leave } from '@/app/api/leave/route';
 import { POST as permission } from '@/app/api/self-service/requests/route';
 import { desktopEvents } from '@/lib/desktop-events';
 import { publishAttendance } from '@/lib/sse';
+import { closePermissionEarly } from '@/lib/permission-work';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -21,6 +22,7 @@ export const maxDuration = 60;
 // the receipt in one transaction. Ordinary requests outside it are unaffected.
 mongoose.set('transactionAsyncLocalStorage', true);
 let ready;
+const plainRecord = record => record?.toObject ? record.toObject() : JSON.parse(JSON.stringify(record));
 async function prepareReceipts() {
   if (!ready) ready = DesktopReceipt.createCollection().then(() => DesktopReceipt.createIndexes()).catch(e => { ready = null; throw e; });
   return ready;
@@ -82,8 +84,14 @@ export async function POST(req) {
           && !stored.clockIn && !stored.clockOut && !stored.importedPresence?.source
           && !stored.note && !stored.absenceReason && !stored.workProgress?.length && !stored.breaks?.length;
         if (attendanceVersion(stored) !== day.baseUpdatedAt && !automaticPlaceholder) throw new Rejected('Attendance changed on the server. Keep your local copy and ask an administrator to reconcile it.');
-        if (stored?.clockOut) throw new Rejected('This day is already closed on the server. Ask an administrator to reconcile it.');
-        const otherOpen = await Attendance.exists({ userId: user._id, date: { $ne: day.date }, clockIn: { $ne: null }, clockOut: null });
+        const previouslyClosed = !!stored?.clockOut;
+        if (previouslyClosed) {
+          if (!end) throw new Rejected('This day is already closed on the server. Ask an administrator to reconcile it.');
+          const localEnd = await toTzLocal(end);
+          const endTime = String(localEnd.getHours()).padStart(2, '0') + ':' + String(localEnd.getMinutes()).padStart(2, '0');
+          if (stored.clockOut !== endTime) throw new Rejected('The server clock-out differs. Ask an administrator to reconcile it.');
+        }
+        const otherOpen = previouslyClosed ? null : await Attendance.exists({ userId: user._id, date: { $ne: day.date }, clockIn: { $ne: null }, clockOut: null });
         if (otherOpen) throw new Rejected('Another attendance day is open on the server. Ask an administrator to reconcile it.');
         let record = stored;
         if (!record?.clockIn) {
@@ -104,7 +112,19 @@ export async function POST(req) {
           date: day.date, timelineRevision: record.timelineRevision || 0,
           workProgress: [...workProgress, ...permissionRows], breaks: day.breaks, note: day.note,
         }, 'PUT');
-        if (end) {
+        if (day.permissionEnd) {
+          const permissionRecord = plainRecord(record);
+          const ended = closePermissionEarly(permissionRecord, day.permissionEnd);
+          if (ended.error && !ended.already) throw new Rejected(ended.error, 400);
+          if (!ended.already) {
+            record = await Attendance.findByIdAndUpdate(record._id, { $set: { permission: permissionRecord.permission, workProgress: permissionRecord.workProgress } }, { returnDocument: 'after' });
+            if (ended.touchedRequest && permissionRecord.permission?.requestId) {
+              const { SelfServiceRequest } = await import('@/lib/models/index');
+              await SelfServiceRequest.updateOne({ _id: permissionRecord.permission.requestId }, { $set: { 'payload.usedDuration': ended.usedDuration, 'payload.refundedMins': ended.refundedDuration } });
+            }
+          }
+        }
+        if (end && !previouslyClosed) {
           const closed = await execute(clock, '/api/attendance/clock', { action: 'out', clientTime: day.clockOutAt });
           record = closed.record;
           if (record.date !== day.date) throw new Rejected('Clock-out resolved to another attendance day');

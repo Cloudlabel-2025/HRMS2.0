@@ -65,11 +65,11 @@ export function AuthProvider({ children }) {
     return () => { cancelled = true; };
   }, []);
 
-  const login = async (email, password) => {
+  const login = async (email, password, desktopOptions = {}) => {
     const res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, clientTime: new Date().toISOString() }),
+      body: JSON.stringify({ email, password, clientTime: new Date().toISOString(), ...(typeof window !== 'undefined' && window.hrms ? desktopOptions : {}) }),
     });
     const json = await res.json();
     if (!res.ok) return { success: false, error: json.error || 'Login failed' };

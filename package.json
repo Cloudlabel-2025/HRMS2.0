@@ -9,8 +9,9 @@
     "mobile:sync": "npx cap sync",
     "mobile:open": "npx cap open android",
     "desktop:prepare": "node desktop/build.mjs",
-    "desktop:dev": "npm run desktop:prepare && electron desktop",
-    "desktop:build": "npm run desktop:prepare && electron-builder --config electron-builder.yml --win nsis",
+    "desktop:interface": "node desktop/prepare-interface.mjs",
+    "desktop:dev": "npm run desktop:prepare && npm run desktop:interface && electron desktop",
+    "desktop:build": "node node_modules/electron/install.js && npm run desktop:prepare && npm run desktop:interface && electron-builder --config electron-builder.yml --win nsis",
     "desktop:test": "node --test tests/desktop*.test.cjs tests/desktop*.test.mjs"
   },
   "dependencies": {

@@ -8,6 +8,7 @@ import { createAttendanceShiftResolver } from '@/lib/shift-utils';
 import { adjacentDate } from '@/lib/shift-schedule';
 import { getTzDateStr } from '@/lib/timezone';
 import { resolvePolicyForUser } from '@/app/api/leave/balance/route';
+import Department from '@/lib/models/Department';
 
 export async function GET(req) {
   try {
@@ -35,6 +36,8 @@ export async function GET(req) {
     const source = user.toObject();
     const safeUser = Object.fromEntries(['_id', 'name', 'email', 'role', 'department', 'designation', 'joinDate',
       'shift', 'shiftId', 'status', 'identityId', 'profileId', 'avatar'].map(key => [key, source[key]]));
+    const department = user.department ? await Department.findOne({ name: user.department }).select('visibleDepartments').lean() : null;
+    safeUser.visibleDepartments = department?.visibleDepartments || [];
     const policy = user.role === 'super_admin' ? null : await resolvePolicyForUser(user);
     const leaveTypes = (policy?.leaveTypeConfigs || []).filter(type => type.enabled !== false).map(type => ({ code: type.code, name: type.name }));
     return ok({ user: safeUser, attendance, leaves, requests, payrolls, tasks, leaveTypes,

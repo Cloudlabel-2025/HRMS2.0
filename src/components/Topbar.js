@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { useSettings } from '@/lib/settings';
 import { NOTIF_ICONS, NOTIF_COLORS, getNotifRoute } from '@/lib/notifications-constants';
 import { useShellData } from '@/lib/shell-data';
+import DesktopSyncControl from '@/components/DesktopSyncControl';
 
 export default function Topbar({ title, onMenuClick, isReadOnly, onRefresh, refreshing }) {
   const { user } = useAuth();
@@ -72,6 +73,7 @@ export default function Topbar({ title, onMenuClick, isReadOnly, onRefresh, refr
       </div>
 
       <div className="topbar-right">
+        <DesktopSyncControl />
         <button type="button" className="topbar-news d-none d-md-flex" onClick={() => router.push('/communication')} aria-label="Open announcements">
           <span className="topbar-news-label"><i className="bi bi-megaphone-fill" /> News</span>
           <span className="topbar-news-viewport">
