@@ -34,7 +34,7 @@ export async function GET(req) {
       const notes = await Notification.find(filter)
         .populate('userId', 'name email department role')
         .sort({ createdAt: -1 })
-        .limit(scope === 'all' ? 100 : 50);
+        .limit(scope === 'all' ? 100 : 50).lean();
       return ok(notes);
     }
 

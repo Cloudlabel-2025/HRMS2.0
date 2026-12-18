@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/lib/auth';
 import { api } from '@/lib/api';
+import { startVisiblePoll } from '@/lib/visible-poll';
 
 const ShellDataContext = createContext(null);
 
@@ -25,17 +26,15 @@ export function ShellDataProvider({ children }) {
     let cancelled = false;
 
     const loadNotifications = () => api.get('/api/notifications')
-      .then(data => { if (!cancelled) setNotifications(Array.isArray(data) ? data : []); })
-      .catch(() => {});
+      .then(data => { if (!cancelled) setNotifications(Array.isArray(data) ? data : []); });
 
     const loadPendingRequests = () => {
       if (!['super_admin', 'admin_full'].includes(user.role)) {
         if (!cancelled) setPendingRequests(0);
         return Promise.resolve();
       }
-      return api.get('/api/core/self-service-requests?status=pending')
-        .then(data => { if (!cancelled) setPendingRequests(Array.isArray(data?.requests) ? data.requests.length : 0); })
-        .catch(() => {});
+      return api.get('/api/core/self-service-requests?status=pending&countOnly=1')
+        .then(data => { if (!cancelled) setPendingRequests(data?.count || 0); });
     };
 
     const loadAnnouncements = () => api.get('/api/announcements?recent=1')
@@ -46,29 +45,19 @@ export function ShellDataProvider({ children }) {
         setNewsAnnouncements(announcements
           .filter(announcement => new Date(announcement.createdAt).getTime() >= cutoff)
           .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
-      })
-      .catch(() => { if (!cancelled) setNewsAnnouncements([]); });
+      });
 
-    let polling = false;
-    const poll = async () => {
-      if (polling || document.visibilityState === 'hidden') return;
-      polling = true;
-      try {
-        await Promise.all([loadNotifications(), loadPendingRequests(), loadAnnouncements()]);
-      } finally { polling = false; }
-    };
-    void poll();
+    const polling = startVisiblePoll(async () => {
+      const results = await Promise.allSettled([loadNotifications(), loadPendingRequests(), loadAnnouncements()]);
+      if (results.some(result => result.status === 'rejected')) throw new Error('Shell refresh unavailable');
+    }, { intervalMs: 120000 });
     api.get('/api/employees/me')
       .then(data => { if (!cancelled) setEmployeeProfileId(data?.employeeId || null); })
       .catch(() => {});
 
-    const interval = setInterval(poll, 30000);
-    document.addEventListener('visibilitychange', poll);
-
     return () => {
       cancelled = true;
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', poll);
+      polling.stop();
     };
   }, [user]);
 

@@ -29,6 +29,9 @@ async function dbConnect() {
 
   cached.promise = mongoose.connect(MONGODB_URI, {
     bufferCommands: false,
+    maxPoolSize: 10,
+    minPoolSize: 0,
+    maxIdleTimeMS: 60000,
     family: 4,
     serverSelectionTimeoutMS: 10000,
     connectTimeoutMS: 10000,

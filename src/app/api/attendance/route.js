@@ -22,6 +22,7 @@ import { notify } from '@/lib/notify';
 import { publishAttendance } from '@/lib/sse';
 import { reconcileBreakWorkProgress } from '@/lib/break-work-progress';
 import { isBeforeEmployment } from '@/lib/employment-start';
+import { captureAttendanceStatus, changedAttendanceStatus, notifyConsecutiveLate } from '@/lib/attendance-read-effects';
 
 // Throttle for the read-path calendar sync (Step: self-healing register).
 // Keyed by range + roster size so rapid refreshes don't re-issue bulkWrites.
@@ -94,6 +95,12 @@ export async function GET(req) {
       query.clockOut = null;
     }
 
+    // Task retry badges need titles and dates only. Do not run calendar
+    // repair, payroll-status calculations or populate full attendance history.
+    if (searchParams.get('taskTries') === '1') {
+      return ok(await Attendance.find(query).select('date workProgress.type workProgress.taskDetails').lean());
+    }
+
     const now = await getTzTime();
     const config = await getGlobalConfig();
     const _calToday = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0') + '-' + String(now.getDate()).padStart(2,'0');
@@ -152,12 +159,13 @@ export async function GET(req) {
     }
 
     let raw = await Attendance.find(query)
-      .populate('userId', 'name avatar department role shift shiftId joinDate createdAt')
+      .populate('userId', 'name avatar department role shift shiftId joinDate createdAt identityId profileId')
       .sort({ date: -1 })
       .lean();
 
     // Exclude old phantom rows too; they must not affect displays or totals.
     raw = raw.filter(rec => !isBeforeEmployment(rec.date, rec.userId));
+    const originalStatus = captureAttendanceStatus(raw);
 
     // Permission lifecycle (read-path self-heal): materialise the
     // type:'permission' workProgress row for TODAY's open records so the
@@ -424,25 +432,23 @@ export async function GET(req) {
       const { SelfServiceRequest } = await import('@/lib/models/index');
       const dates = [...new Set(raw.map(r => r.date).filter(Boolean))];
       if (dates.length > 0) {
-        const pendings = await SelfServiceRequest.find({
+        const userMap = new Map();
+        const identityIds = [], profileIds = [];
+        for (const rec of raw) {
+          const person = rec.userId;
+          if (person?.identityId) { identityIds.push(person.identityId); userMap.set('id:' + String(person.identityId), String(person._id)); }
+          if (person?.profileId) { profileIds.push(person.profileId); userMap.set('pf:' + String(person.profileId), String(person._id)); }
+        }
+        const orConds = [];
+        if (identityIds.length) orConds.push({ identityId: { $in: identityIds } });
+        if (profileIds.length) orConds.push({ profileId: { $in: profileIds } });
+        const pendings = orConds.length ? await SelfServiceRequest.find({
           requestType: 'permission',
           status: 'pending',
           'payload.date': { $in: dates },
-        }).select('identityId profileId payload reason createdAt').lean();
+          $or: orConds,
+        }).select('identityId profileId payload reason createdAt').lean() : [];
         if (pendings.length > 0) {
-          const identityIds = [...new Set(pendings.map(p => String(p.identityId)).filter(Boolean))];
-          const profileIds = [...new Set(pendings.map(p => String(p.profileId)).filter(Boolean))];
-          const orConds = [];
-          if (identityIds.length) orConds.push({ identityId: { $in: identityIds } });
-          if (profileIds.length) orConds.push({ profileId: { $in: profileIds } });
-          let userMap = new Map();
-          if (orConds.length) {
-            const pUsers = await User.find({ $or: orConds }).select('_id identityId profileId').lean();
-            for (const u of pUsers) {
-              if (u.identityId) userMap.set('id:' + String(u.identityId), String(u._id));
-              if (u.profileId) userMap.set('pf:' + String(u.profileId), String(u._id));
-            }
-          }
           const pendingByUserDate = new Map();
           for (const p of pendings) {
             const uid = userMap.get('id:' + String(p.identityId)) || userMap.get('pf:' + String(p.profileId)) || null;
@@ -493,14 +499,7 @@ export async function GET(req) {
 
     // Persist today's status corrections only. Historical corrections are
     // performed explicitly after the target database and shift are verified.
-    const bulkOps = raw
-      .filter(rec => rec.clockIn && rec._id && rec.date === _calToday)
-      .map(rec => ({
-        updateOne: {
-          filter: { _id: rec._id },
-          update: { $set: { status: rec.status, lateFlag: rec.lateFlag, shortHours: !!rec.shortHours, shortfallMins: rec.shortfallMins ?? 0, breakExcessMins: rec.breakExcessMins ?? 0 } }
-        }
-      }));
+    const bulkOps = changedAttendanceStatus(raw, originalStatus, _calToday);
 
     if (bulkOps.length > 0) {
       await Attendance.bulkWrite(bulkOps).catch(err => {
@@ -525,13 +524,8 @@ export async function GET(req) {
         if (consecutiveLateDays >= CONSECUTIVE_THRESHOLD) {
           const empUser = await User.findById(uid).select('name').lean();
           if (empUser) {
-            await Notification.create({
-              userId: user._id,
-              title: 'Consecutive Late Days',
-              message: `${empUser.name} has been late for ${consecutiveLateDays} consecutive days.`,
-              type: 'attendance',
-              refId: uid,
-            }).catch(() => {});
+            await notifyConsecutiveLate({ Notification, managerId: user._id, employeeId: uid,
+              name: empUser.name, date: recentRecords[0].date, days: consecutiveLateDays }).catch(() => {});
           }
         }
       }

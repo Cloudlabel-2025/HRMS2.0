@@ -77,6 +77,9 @@ async function request(url, options = {}, retry = true) {
       : (json.error || 'Request failed');
     throw new Error(message);
   }
+  if (typeof window !== 'undefined' && options.method && options.method !== 'GET') {
+    window.dispatchEvent(new CustomEvent('hrms-data-changed', { detail: { url, method: options.method } }));
+  }
   if (typeof window !== 'undefined' && window.hrms && json.data?.desktopPending) {
     window.dispatchEvent(new CustomEvent('hrms-desktop-pending', { detail: { message: 'Saved on this device. This request has not reached the server yet. Use Sync Now when the server is available.' } }));
   }

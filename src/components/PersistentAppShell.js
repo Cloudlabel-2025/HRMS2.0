@@ -8,6 +8,7 @@ import { getWorkProgressExportJob } from '@/lib/work-progress-export';
 import { ShellDataProvider } from '@/lib/shell-data';
 import { ShellTitleContext } from '@/lib/shell-title';
 import { ShellRefreshProvider, useShellRefresh } from '@/lib/shell-refresh';
+import { startVisiblePoll } from '@/lib/visible-poll';
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -44,17 +45,20 @@ function ShellLayout({ children, title }) {
   useEffect(() => {
     if (!user || ['super_admin', 'admin_full'].includes(user.role)) return;
     const checkWeeklyGoalUpdates = () => fetch('/api/performance/goals/weekly-update', { credentials: 'same-origin' })
-      .then(response => response.ok ? response.json() : null)
+      .then(response => { if (!response.ok) throw new Error('Weekly update unavailable'); return response.json(); })
       .then(result => {
         const goals = result?.data?.goals || [];
         if (goals.length) {
           setWeeklyGoals(current => current.length ? current : goals);
           setWeeklyGoalForm(current => current.remark ? current : { progress: goals[0].progress ?? 0, remark: '' });
         }
-      }).catch(() => {});
-    checkWeeklyGoalUpdates();
-    const interval = setInterval(checkWeeklyGoalUpdates, 30000);
-    return () => clearInterval(interval);
+      });
+    const polling = startVisiblePoll(checkWeeklyGoalUpdates, { intervalMs: 300000 });
+    const afterClock = event => {
+      if (event.detail?.url === '/api/attendance/clock') void polling.refresh();
+    };
+    window.addEventListener('hrms-data-changed', afterClock);
+    return () => { polling.stop(); window.removeEventListener('hrms-data-changed', afterClock); };
   }, [user]);
 
   return (

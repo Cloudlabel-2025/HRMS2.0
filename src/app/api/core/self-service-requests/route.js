@@ -382,6 +382,11 @@ export async function GET(req) {
     const requestType = searchParams.get('requestType') || '';
     const query = { status };
     if (requestType) query.requestType = requestType;
+    // Sidebar badge needs a count, not populated HR identities and an
+    // allowance calculation for every pending permission request.
+    if (searchParams.get('countOnly') === '1') {
+      return ok({ count: await SelfServiceRequest.countDocuments(query) });
+    }
 
     const requests = await SelfServiceRequest.find(query)
       .populate('identityId', 'legalName primaryEmail displayName')

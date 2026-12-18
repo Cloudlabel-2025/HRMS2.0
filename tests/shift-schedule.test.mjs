@@ -134,17 +134,19 @@ async function dayRouteFixture() {
   const employee = { _id: userId, status: 'active', identityId: 'identity', shiftId: normal._id };
   const query = value => ({ session() { return this; }, select() { return this; }, sort() { return this; },
     lean: async () => value, then: (resolve, reject) => Promise.resolve(value).then(resolve, reject) });
+  const transaction = async fn => {
+    const before = JSON.parse(JSON.stringify(state));
+    try { return await fn({ transaction: true }); }
+    catch (error) { for (const key of Object.keys(state)) delete state[key]; Object.assign(state, before); throw error; }
+  };
   const module = await load('../src/app/api/shifts/day/route.js', {
     mongoose: { default: {
       isValidObjectId: id => /^[a-f0-9]{24}$/.test(id || ''),
       Types: { ObjectId: function (id) { return { toString: () => id }; } },
-      connection: { transaction: async fn => {
-        const before = JSON.parse(JSON.stringify(state));
-        try { return await fn({ transaction: true }); }
-        catch (error) { for (const key of Object.keys(state)) delete state[key]; Object.assign(state, before); throw error; }
-      } },
+      connection: { transaction },
     } },
     'node:crypto': { createHash },
+    '@/lib/db': { default: async () => {} },
     '@/lib/middleware': { requireAuth: async () => ({ user: { _id: userId, role: state.role } }) },
     '@/lib/jwt': { ok: data => ({ status: 200, data }), fail: (error, status) => ({ status, error }) },
     '@/lib/models/User': { default: { findById: id => query({ ...employee, _id: id, name: `Employee ${id}`, status: state.blockedId === id ? 'inactive' : 'active' }), collection: { updateOne: async () => ({}) } } },
@@ -153,6 +155,9 @@ async function dayRouteFixture() {
     '@/lib/models/Shift': { default: { findById: () => query({ ...mini, _id: shiftId }) } },
     '@/lib/models/ShiftDayOverride': { default: {
       init: async () => {},
+      createCollection: async () => {},
+      createIndexes: async () => {},
+      db: { transaction },
       findOne: filter => query(filter.date === state.existing?.date ? state.existing : null),
       findOneAndUpdate: async (filter, update) => {
         state.writes++;
@@ -325,7 +330,7 @@ test('bulk shift validates selection, complete proofs and admin permissions', as
   assert.equal(state.writes, 0);
 });
 
-test('shift change reruns existing finalized payroll for the selected group in the same transaction', async () => {
+test('shift change saves the group and reports payrolls for the administrator to rerun', async () => {
   const { state, post } = await dayRouteFixture();
   const userIds = ['111111111111111111111111', '333333333333333333333333'];
   state.payroll = { _id: 'payroll', month: '2026-11', status: 'finalized', netPay: 20000 };
@@ -334,16 +339,15 @@ test('shift change reruns existing finalized payroll for the selected group in t
   assert.equal(preview.data.results[0].payrolls[0].status, 'finalized');
   const saved = await post({ userIds, previews: preview.data.results, reason: 'Correct mini shift' });
   assert.equal(saved.status, 200);
-  assert.equal(saved.data.payrollsUpdated, 2);
-  assert.equal(state.payrollRuns.length, 1);
-  assert.deepEqual(Array.from(state.payrollRuns[0].userIds), userIds);
-  assert.equal(state.payrollRuns[0].month, '2026-11');
-  assert.equal(state.payrollRuns[0].force, true);
-  assert.equal(state.payrollRuns[0].session.transaction, true);
+  assert.equal(saved.data.payrollsUpdated, 0);
+  assert.equal(saved.data.payrollsPendingRerun, 2);
+  assert.equal(state.payrollRuns, undefined);
+  assert.equal(state.payroll.status, 'finalized');
+  assert.equal(state.payroll.netPay, 20000);
   assert.equal(state.existing.history[0].payrollBefore[0].netPay, 20000);
 });
 
-test('payroll changes invalidate previews and payroll failure aborts shift save', async () => {
+test('payroll changes invalidate previews while a separate payroll failure does not block shift save', async () => {
   const { state, post } = await dayRouteFixture();
   state.payroll = { _id: 'payroll', month: '2026-11', status: 'draft', netPay: 20000 };
   const preview = await post({ preview: true });
@@ -352,9 +356,12 @@ test('payroll changes invalidate previews and payroll failure aborts shift save'
   assert.equal(state.writes, 0);
   const fresh = await post({ preview: true });
   state.payrollFailure = true;
-  assert.equal((await post({ ...fresh.data, reason: 'Correct mini shift' })).status, 500);
-  assert.equal(state.writes, 0);
-  assert.equal(state.existing, null);
+  const saved = await post({ ...fresh.data, reason: 'Correct mini shift' });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.payrollsPendingRerun, 1);
+  assert.equal(state.writes, 1);
+  assert.equal(state.payrollRuns, undefined);
+  assert.equal(state.payroll.netPay, 21000);
 });
 
 test('transactional payroll reads corrected attendance, preserves prior adjustments and clears approval', async () => {

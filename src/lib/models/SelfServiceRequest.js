@@ -17,6 +17,7 @@ const SelfServiceRequestSchema = new mongoose.Schema({
 
 SelfServiceRequestSchema.index({ identityId: 1, createdAt: -1 });
 SelfServiceRequestSchema.index({ profileId: 1, createdAt: -1 });
+SelfServiceRequestSchema.index({ status: 1, requestType: 1 });
 
 if (mongoose.models.SelfServiceRequest) {
   const oldEnum = mongoose.models.SelfServiceRequest.schema?.path('requestType')?.enumValues || [];

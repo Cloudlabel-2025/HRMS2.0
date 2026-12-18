@@ -385,7 +385,10 @@ const NotificationSchema = new mongoose.Schema({
   },
   read:    { type: Boolean, default: false },
   refId:   { type: mongoose.Schema.Types.ObjectId, default: null }, // leave/request id
+  dedupeKey: { type: String },
 }, { timestamps: true });
+NotificationSchema.index({ dedupeKey: 1 }, { unique: true, sparse: true });
+NotificationSchema.index({ userId: 1, createdAt: -1 });
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 // ── Scheduled / Bulk Shift Assignment ────────────────────────────────────────

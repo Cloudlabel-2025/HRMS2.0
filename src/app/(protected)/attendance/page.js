@@ -16,6 +16,7 @@ import { formatTaskDuration, computeWorkRowDuration, closeExtraActiveRows } from
 import Pagination from '@/components/Pagination';
 import { permissionOverrunMins } from '@/lib/permission-window';
 import { createAttendanceSaveQueue } from '@/lib/attendance-save-queue';
+import { startVisiblePoll } from '@/lib/visible-poll';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -310,9 +311,8 @@ export default function AttendancePage() {
       } catch { /* keep the last display; server validates clock operations */ }
       finally { pending = false; }
     };
-    const timer = setInterval(refreshSchedule, 60000);
-    document.addEventListener('visibilitychange', refreshSchedule);
-    return () => { cancelled = true; clearInterval(timer); document.removeEventListener('visibilitychange', refreshSchedule); };
+    const polling = startVisiblePoll(refreshSchedule, { intervalMs: 120000, immediate: false });
+    return () => { cancelled = true; polling.stop(); };
   }, [user]);
 
   useEffect(() => {
@@ -358,15 +358,20 @@ export default function AttendancePage() {
   const [showAllEmployees, setShowAllEmployees] = useState(false);
   const [downloadLoading, setDownloadLoading] = useState(false);
 
-  const loadTodayRecord = async (quiet = false) => {
+  const loadTodayRecord = async (quiet = false, preserveDraft = false) => {
+    const draft = preserveDraft ? JSON.stringify(workProgressRef.current) : null;
     if (quiet) setRefreshingToday(true);
     try {
       const [todayRecs, openRecs] = await Promise.all([
         api.get('/api/attendance?date=' + today + '&scope=my'),
         api.get('/api/attendance?openOnly=1&scope=my'),
       ]);
+      if (preserveDraft && (latestHandlers.current.workProgressDirty || draft !== JSON.stringify(workProgressRef.current))) return;
       const todayRec = Array.isArray(todayRecs) && todayRecs.length > 0 ? todayRecs[0] : null;
       const openRec = Array.isArray(openRecs) && openRecs.length > 0 ? openRecs[0] : null;
+      if (preserveDraft && todayRec?.clockOut && todayRecordRef.current?.clockIn && !todayRecordRef.current.clockOut) {
+        pinRef.current = { date: todayRec.date, until: Date.now() + 10 * 60 * 1000 };
+      }
       if (openRec && openRec.date !== today) {
         // Criteria 1: past approvals must not hijack today's worksheet.
         // Only pin to an open session when it matches the current shift-aware today
@@ -387,7 +392,7 @@ export default function AttendancePage() {
       }
       setTodayRecord(todayRec);
       setStaleOpenSession(openRec && openRec.date !== today ? openRec : null);
-    } catch { setTodayRecord(null); setStaleOpenSession(null); }
+    } catch { if (!quiet) { setTodayRecord(null); setStaleOpenSession(null); } }
     finally { if (quiet) setRefreshingToday(false); }
   };
 
@@ -467,76 +472,37 @@ export default function AttendancePage() {
       user,
       isAdmin,
       selectedProgressUserId,
+      workProgressDirty,
+      tab,
     };
   });
 
-  // Live per-employee refresh: listen for clock in/out events pushed by the
-  // server and refresh only the affected data.
+  // Short, visible-only reads work across Vercel instances without holding
+  // a function open for each employee. Local button actions update immediately.
   useEffect(() => {
     if (typeof window !== 'undefined' && window.hrms) return;
     if (!user) return;
-    let es = null;
-    let teamTimer = null;
-    const debounceTeam = () => {
-      if (teamTimer) clearTimeout(teamTimer);
-      teamTimer = setTimeout(() => latestHandlers.current.loadTeamToday(true), 1000);
-    };
-    const connect = () => {
-      es = new EventSource('/api/attendance/events');
-      es.onmessage = (e) => {
-        let evt;
-        try { evt = JSON.parse(e.data); } catch { return; }
-        if (!evt || !['clockin', 'clockout', 'timing_corrected', 'work_progress'].includes(evt.type)) return;
-        const h = latestHandlers.current;
-        if (evt.type !== 'work_progress' && String(evt.userId) === String(h.user?._id)) {
-          if (evt.type === 'clockout') {
-            // Keep the completed sheet visible for 10 minutes even when the
-            // clock-out happened in another tab.
-            pinRef.current = { date: evt.date, until: Date.now() + 10 * 60 * 1000 };
-          }
-          h.loadTodayRecord(true);
-        }
-        if (h.isAdmin && String(evt.userId) === String(h.selectedProgressUserId)) {
-          h.loadProgressRecord(h.selectedProgressUserId, true);
-        }
-        if (h.isAdmin) debounceTeam();
-      };
-      es.onerror = () => {
-        if (es && es.readyState === EventSource.CLOSED) {
-          if (es) es.close();
-          es = null;
-          fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' })
-            .then(() => connect())
-            .catch(() => { /* stay disconnected; next reload retries */ });
-        }
-      };
-    };
-    connect();
-    return () => {
-      if (teamTimer) clearTimeout(teamTimer);
-      if (es) es.close();
-    };
+    const polling = startVisiblePoll(async () => {
+      const h = latestHandlers.current;
+      if (h.tab === 'today' && !h.workProgressDirty) await h.loadTodayRecord(true, true);
+      if (h.tab === 'team' && h.isAdmin) await h.loadTeamToday(true);
+    }, { intervalMs: 60000, immediate: false });
+    return () => polling.stop();
   }, [user]);
 
   useEffect(() => {
     if (tab === 'progress' && selectedProgressUserId) {
       loadProgressRecord(selectedProgressUserId);
     }
-    // No `today` dependency: new-day data for the selected employee arrives via
-    // SSE and on re-selection, never from a midnight rollover.
+    // Keep the selected worksheet stable across midnight.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProgressUserId, tab]);
 
-  // SSE is process-local; poll the visible admin sheet as a fallback when
-  // requests are served by different instances or a connection drops.
+  // Refresh only the selected admin worksheet, with no duplicate stream.
   useEffect(() => {
     if (tab !== 'progress' || !selectedProgressUserId) return;
-    const refresh = () => {
-      if (document.visibilityState === 'visible') latestHandlers.current.loadProgressRecord(selectedProgressUserId, true);
-    };
-    const timer = setInterval(refresh, 30000);
-    window.addEventListener('focus', refresh);
-    return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
+    const polling = startVisiblePoll(() => latestHandlers.current.loadProgressRecord(selectedProgressUserId, true), { intervalMs: 60000, immediate: false });
+    return () => polling.stop();
   }, [selectedProgressUserId, tab]);
 
   useEffect(() => {
@@ -588,7 +554,7 @@ export default function AttendancePage() {
       api.get('/api/attendance/carried-forward').then(list => {
         if (Array.isArray(list)) setCarriedTasks(list);
       }).catch(() => {}),
-      api.get('/api/attendance?scope=my').then(records => {
+      api.get('/api/attendance?scope=my&taskTries=1').then(records => {
         const tries = new Map();
         (Array.isArray(records) ? records : []).forEach(rec => {
           (rec.workProgress || []).forEach(row => {
@@ -608,9 +574,8 @@ export default function AttendancePage() {
     if (!user || !shiftsLoaded) return;
     loadTodayRecord();
     if (isAdmin) loadTeamToday();
-    // Deliberately independent of `today`: this runs once context is ready, so
-    // a midnight rollover never triggers a GET. New-day data comes from SSE
-    // events and the explicit actions below.
+    // Runs once context is ready; subsequent updates use the visible poll
+    // and explicit actions below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, shiftsLoaded]);
 
@@ -639,13 +604,6 @@ export default function AttendancePage() {
   useEffect(() => {
     return () => { if (workProgressSaveTimer.current) clearTimeout(workProgressSaveTimer.current); };
   }, []);
-
-  useEffect(() => {
-    const perm = todayRecord?.permission;
-    if (!perm || perm.endedAt || todayRecord?.clockOut) return;
-    const timer = setInterval(() => { loadTodayRecord(true); }, 45000);
-    return () => clearInterval(timer);
-  }, [todayRecord?.permission?.requestId, todayRecord?.permission?.endedAt, todayRecord?.clockOut]);
 
   const handleClock = async (action) => {
     if (clockBusyRef.current) return;

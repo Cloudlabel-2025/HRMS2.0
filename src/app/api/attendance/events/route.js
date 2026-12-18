@@ -9,6 +9,16 @@ import { isAccountAllowedInEnvironment } from '@/lib/account-environment';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req) {
+  // Vercel bills provisioned memory while a stream is waiting. The web UI
+  // uses bounded polling; stale deployed clients must not keep functions alive.
+  if (process.env.VERCEL || process.env.HRMS_ENABLE_ATTENDANCE_STREAM !== 'true') {
+    // Older clients explicitly reconnect after a CLOSED event (including 204).
+    // A finite valid frame makes their browser wait locally between retries,
+    // rather than triggering that client's immediate refresh/reconnect loop.
+    return new Response('retry: 300000\ndata: {"type":"transport","mode":"polling"}\n\n', {
+      headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store, no-transform' },
+    });
+  }
   let user;
   const { user: authUser, error } = await requireAuth(req);
   user = authUser;
