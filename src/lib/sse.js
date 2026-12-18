@@ -2,6 +2,8 @@
 // SINGLE-INSTANCE ONLY: events reach only clients connected to the same Node
 // process that published them. A multi-instance deployment needs a shared
 // broker (e.g. Redis pub/sub) instead.
+import { desktopEvents } from './desktop-events';
+
 const clients = new Set();
 
 /**
@@ -22,6 +24,8 @@ export function subscribeAttendance({ res, user }) {
  * @param {object} event { type, userId, name, date, clockIn, clockOut, hoursWorked, status, autoLoggedOut }
  */
 export function publishAttendance(event) {
+  const pending = desktopEvents.getStore();
+  if (pending) { pending.push(event); return; }
   const frame = `data: ${JSON.stringify(event)}\n\n`;
   for (const client of clients) {
     try {

@@ -43,3 +43,11 @@ next-env.d.ts
 
 # Private migration backups contain production data.
 /backups/
+
+# Desktop installers, generated renderer and local databases.
+/desktop-release/
+/desktop/ui/renderer.js
+/desktop-smoke-result.json
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

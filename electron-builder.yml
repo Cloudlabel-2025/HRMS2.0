@@ -1,0 +1,27 @@
+appId: com.cloudlabel.hrms
+productName: HRMS Desktop
+directories:
+  app: desktop
+  output: desktop-release
+files:
+  - main.cjs
+  - preload.cjs
+  - service.cjs
+  - store.cjs
+  - encryption.cjs
+  - ui/**/*
+  - package.json
+asar: true
+npmRebuild: false
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  deleteAppDataOnUninstall: false
+artifactName: HRMS-Desktop-Setup-${version}.${ext}

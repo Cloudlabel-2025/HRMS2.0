@@ -176,7 +176,7 @@ export async function POST(req) {
     const ip = req.headers.get('x-forwarded-for') || '';
     const validation = validateRequest(CreateLeaveSchema, body);
     if (!validation.valid) {
-      auditLog('Leave Apply Failed', 'Leave', user._id, `Validation failed: ${validation.error}`, 'low', ip, null, user._id);
+      await auditLog('Leave Apply Failed', 'Leave', user._id, `Validation failed: ${validation.error}`, 'low', ip, null, user._id);
       return fail('Validation failed: ' + validation.error, 400);
     }
 
@@ -205,7 +205,7 @@ export async function POST(req) {
       to:   { $gte: from },
     });
     if (overlap) {
-      auditLog('Leave Apply Failed', 'Leave', user._id, `Date overlap with existing ${overlap.status} leave (${overlap.from} to ${overlap.to})`, 'low', ip, null, user._id);
+      await auditLog('Leave Apply Failed', 'Leave', user._id, `Date overlap with existing ${overlap.status} leave (${overlap.from} to ${overlap.to})`, 'low', ip, null, user._id);
       return fail(`You already have a ${overlap.status} leave from ${fmtDate(overlap.from)} to ${fmtDate(overlap.to)} that overlaps with the requested dates.`, 400);
     }
 
@@ -223,7 +223,7 @@ export async function POST(req) {
           'payload.date': { $gte: from, $lte: to },
         }).lean();
         if (permConflict) {
-          auditLog('Leave Apply Failed', 'Leave', user._id, `Permission already registered for ${permConflict.payload?.date}`, 'low', ip, null, user._id);
+          await auditLog('Leave Apply Failed', 'Leave', user._id, `Permission already registered for ${permConflict.payload?.date}`, 'low', ip, null, user._id);
           return fail(`You already have a permission request for ${permConflict.payload?.date}. A day can hold either a leave or a permission, not both.`, 409);
         }
       }
@@ -281,7 +281,7 @@ export async function POST(req) {
 
       const existing = await Leave.findOne({ userId: user._id, status: 'pending' });
       if (existing) {
-        auditLog('Leave Apply Failed', 'Leave', user._id, 'Already has a pending leave application', 'low', ip, null, user._id);
+        await auditLog('Leave Apply Failed', 'Leave', user._id, 'Already has a pending leave application', 'low', ip, null, user._id);
         return fail('You already have a pending leave application. Wait for it to be resolved before applying again.', 400);
       }
 

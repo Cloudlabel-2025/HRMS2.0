@@ -136,7 +136,7 @@ export async function POST(req) {
             await checkAndApplyAutoLogout(stale, now, getShiftConfig(staleShift, config), staleShift, isEmployer(user.role), { force: true });
             await stale.save();
             publishRecordEvent('clockout', stale);
-            auditLog('Clock In (Auto-Closed Stale Session)', 'Attendance', user._id, `Auto-closed stale session from ${stale.date} ${stale.clockIn} -> ${stale.clockOut}`, 'medium', ip, null, user._id);
+            await auditLog('Clock In (Auto-Closed Stale Session)', 'Attendance', user._id, `Auto-closed stale session from ${stale.date} ${stale.clockIn} -> ${stale.clockOut}`, 'medium', ip, null, user._id);
           }
           // Heal rows whose day pre-existed clock-in (e.g. a half-day leave
           // upsert): seed the missing first task row so the sheet works.
@@ -150,13 +150,13 @@ export async function POST(req) {
           await checkAndApplyAutoLogout(stale, now, getShiftConfig(staleShift, config), staleShift, isEmployer(user.role), { force: true });
           await stale.save();
           publishRecordEvent('clockout', stale);
-          auditLog('Clock In (Auto-Closed Stale Session)', 'Attendance', user._id, `Auto-closed stale session from ${stale.date} ${stale.clockIn} -> ${stale.clockOut}`, 'medium', ip, null, user._id);
+          await auditLog('Clock In (Auto-Closed Stale Session)', 'Attendance', user._id, `Auto-closed stale session from ${stale.date} ${stale.clockIn} -> ${stale.clockOut}`, 'medium', ip, null, user._id);
         }
         record = await Attendance.findOne({ userId: user._id, date: today });
       }
 
       if (record?.clockIn) {
-        auditLog('Clock In Attempted', 'Attendance', user._id, `Already clocked in today (idempotent success)`, 'low', ip, null, user._id);
+        await auditLog('Clock In Attempted', 'Attendance', user._id, `Already clocked in today (idempotent success)`, 'low', ip, null, user._id);
         try { await ensureOpenTaskRow(record, record.clockIn || timeStr); } catch (e) { console.error('Clock-in task-row heal failed (non-fatal):', e?.message || e); }
         return ok({ record, alreadyClockedIn: true, time: timeStr });
       }
@@ -170,7 +170,7 @@ export async function POST(req) {
       let isOnLeave = false;
       if (onLeave && user.role !== 'super_admin') {
         isOnLeave = true;
-        auditLog('Clock In (Leave Day)', 'Attendance', user._id, `On approved ${onLeave.type} (${onLeave.from} to ${onLeave.to})`, 'medium', ip, null, user._id);
+        await auditLog('Clock In (Leave Day)', 'Attendance', user._id, `On approved ${onLeave.type} (${onLeave.from} to ${onLeave.to})`, 'medium', ip, null, user._id);
       }
       const holidays = await Holiday.find({ date: today }).lean();
       const isNonWorkingDay = !isWorkingDay(today, config, holidays);
@@ -237,11 +237,11 @@ export async function POST(req) {
         if (earlyDiffMins < -cfg.earlyWindow) {
           const reqReason = body.reason || '';
           if (!reqReason.trim()) {
-            auditLog('Clock In Blocked', 'Attendance', user._id, `Early login by ${Math.abs(earlyDiffMins)} mins without reason`, 'low', ip, null, user._id);
+            await auditLog('Clock In Blocked', 'Attendance', user._id, `Early login by ${Math.abs(earlyDiffMins)} mins without reason`, 'low', ip, null, user._id);
             return fail('Early login by more than 2 hours requires a reason.', 400);
           }
           if (reqReason.trim().length < 10) {
-            auditLog('Clock In Blocked', 'Attendance', user._id, `Early login by ${Math.abs(earlyDiffMins)} mins with insufficient reason`, 'low', ip, null, user._id);
+            await auditLog('Clock In Blocked', 'Attendance', user._id, `Early login by ${Math.abs(earlyDiffMins)} mins with insufficient reason`, 'low', ip, null, user._id);
             return fail('Please provide a detailed reason (at least 10 characters) for early login.', 400);
           }
         }
@@ -446,7 +446,7 @@ export async function POST(req) {
             record._id
           );
         }
-        auditLog('Clock In (Leave Day)', 'Attendance', user._id, `Clocked in on approved ${onLeave.type} day`, 'medium', ip, null, user._id);
+        await auditLog('Clock In (Leave Day)', 'Attendance', user._id, `Clocked in on approved ${onLeave.type} day`, 'medium', ip, null, user._id);
       }
 
       // Reconcile used vs granted on the permission request so unused time
@@ -492,10 +492,10 @@ export async function POST(req) {
       }
       if (!outRecord) {
         if (record?.clockOut) {
-          auditLog('Clock Out Attempted', 'Attendance', user._id, `Already clocked out today`, 'low', ip, null, user._id);
+          await auditLog('Clock Out Attempted', 'Attendance', user._id, `Already clocked out today`, 'low', ip, null, user._id);
           return fail('Already clocked out today', 400);
         }
-        auditLog('Clock Out Attempted', 'Attendance', user._id, `Not clocked in yet`, 'low', ip, null, user._id);
+        await auditLog('Clock Out Attempted', 'Attendance', user._id, `Not clocked in yet`, 'low', ip, null, user._id);
         return fail('You have not clocked in yet', 400);
       }
 

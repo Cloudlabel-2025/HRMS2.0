@@ -1,0 +1,8 @@
+{
+  "name": "hrms-desktop",
+  "version": "1.0.0",
+  "description": "HRMS employee desktop app with encrypted local SQLite and MongoDB synchronization",
+  "author": "Cloudlabel",
+  "main": "main.cjs",
+  "private": true
+}

@@ -1,0 +1,224 @@
+const { scryptSync, randomBytes, timingSafeEqual, createHash } = require('node:crypto');
+
+const clone = value => JSON.parse(JSON.stringify(value));
+function normalizeServer(value) {
+  const url = new URL(value);
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) throw new Error('Enter an HTTPS HRMS address without a path.');
+  return url.origin;
+}
+function parts(instant, timezone) {
+  const fields = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(instant));
+  const get = key => fields.find(field => field.type === key).value;
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${get('hour')}:${get('minute')}` };
+}
+function previousDate(date) { return new Date(Date.parse(date + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10); }
+function pinHash(pin, salt) { return scryptSync(pin, salt, 32); }
+
+class DesktopService {
+  constructor({ store, transport, server = 'https://hrms-2-0-one.vercel.app', clock = () => new Date(), resetSession = async () => {} }) {
+    this.store = store; this.transport = transport; this.clock = clock; this.resetSession = resetSession;
+    this.server = normalizeServer(store.get('device', 'server', server));
+    this.owner = null; this.syncing = false; this.lastError = ''; this.unlockAttempts = 0; this.unlockAfter = 0;
+  }
+  async request(path, method = 'GET', body) {
+    const result = await this.transport(this.server + path, { method, body });
+    if (result.status === 401) {
+      const refresh = await this.transport(this.server + '/api/auth/refresh', { method: 'POST', body: {} });
+      if (refresh.status >= 200 && refresh.status < 300) return this.check(await this.transport(this.server + path, { method, body }));
+    }
+    return this.check(result);
+  }
+  check(result) {
+    if (result.status < 200 || result.status >= 300 || result.json?.success !== true) {
+      const error = new Error(typeof result.json?.error === 'string' ? result.json.error : `Server returned ${result.status}. Please try again.`);
+      error.status = result.status; throw error;
+    }
+    return result.json.data;
+  }
+  account() {
+    if (!this.owner) throw new Error('Unlock the app first.');
+    const account = this.store.get(this.owner, 'account');
+    if (!account || new Date(account.validUntil) < this.clock()) { this.owner = null; throw new Error('Connect and sign in again to renew offline access.'); }
+    return account;
+  }
+  getSnapshot() { return this.store.get(this.owner, 'snapshot', {}); }
+  wall(instant = this.clock().toISOString()) { return parts(instant, this.getSnapshot().settings?.timezone || 'Asia/Kolkata'); }
+  async login({ email, password, pin, server }) {
+    if (this.owner) throw new Error('Lock the current account before signing in again.');
+    if (!/^\d{6,12}$/.test(pin || '')) throw new Error('Choose an app PIN of 6–12 digits for offline access.');
+    this.server = normalizeServer(server || this.server);
+    await this.resetSession();
+    const data = await this.request('/api/auth/login', 'POST', { email, password, clientTime: this.clock().toISOString() });
+    if (!data.user?._id && !data.user?.id) throw new Error('Login did not return an employee account.');
+    if (data.isFirstLogin || data.user.portalAccess === 'alumni' || data.needsLateLogoutReason) throw new Error('Complete password setup or the required attendance action in the web app, then sign in here.');
+    const userId = String(data.user._id || data.user.id);
+    const owner = createHash('sha256').update(this.server + '|' + userId).digest('hex');
+    const salt = randomBytes(16).toString('hex');
+    this.owner = owner;
+    try {
+      const snapshot = await this.request('/api/desktop/snapshot');
+      if (String(snapshot.user?._id) !== userId) throw new Error('The server returned another account.');
+      this.store.transaction(() => {
+        this.store.put(owner, 'account', { user: snapshot.user, server: this.server, email: data.user.email || email, salt, pin: pinHash(pin, salt).toString('hex'), validUntil: new Date(this.clock().getTime() + 7 * 86400000).toISOString() });
+        this.store.put(owner, 'snapshot', snapshot);
+        this.store.put('device', 'lastAccount', owner);
+        this.store.put('device', 'server', this.server);
+      });
+      if (this.store.pending(owner).some(row => row.kind !== 'attendance')) await this.sync({ requestsOnly: true });
+      return this.state();
+    } catch (e) { this.owner = null; throw e; }
+  }
+  unlock({ pin }) {
+    if (this.clock().getTime() < this.unlockAfter) throw new Error('Too many PIN attempts. Wait one minute.');
+    const owner = this.store.get('device', 'lastAccount');
+    const account = owner && this.store.get(owner, 'account');
+    if (!account || !/^\d{6,12}$/.test(pin || '') || !timingSafeEqual(pinHash(pin, account.salt), Buffer.from(account.pin, 'hex'))) {
+      this.unlockAttempts++;
+      if (this.unlockAttempts >= 5) { this.unlockAfter = this.clock().getTime() + 60000; this.unlockAttempts = 0; }
+      throw new Error('Incorrect app PIN.');
+    }
+    this.owner = owner; this.account(); this.server = normalizeServer(account.server || this.store.get('device', 'server')); this.unlockAttempts = 0;
+    return this.state();
+  }
+  lock() { this.owner = null; return this.state(); }
+  state() {
+    if (!this.owner) {
+      const last = this.store.get('device', 'lastAccount');
+      return { locked: true, server: this.server, hasAccount: !!last };
+    }
+    const account = this.account(); const snapshot = this.getSnapshot();
+    const days = this.store.list(this.owner, 'day:').map(row => row.value);
+    return { locked: false, user: account.user, snapshot, days,
+      pending: this.store.pending(this.owner).map(row => ({ id: row.id, kind: row.kind, status: row.status, error: row.error, created: row.created, payload: row.operation.payload })),
+      syncing: this.syncing, lastError: this.lastError, lastSync: this.store.get(this.owner, 'lastSync'), server: this.server, offlineUntil: account.validUntil };
+  }
+  saveDay(day) { day.revision = (day.revision || 0) + 1; day.dirty = true; this.store.put(this.owner, 'day:' + day.date, day); }
+  activeDay() { return this.store.list(this.owner, 'day:').map(row => row.value).find(day => day.clockInAt && !day.clockOutAt); }
+  clockIn({ reason = '' } = {}) {
+    const { user } = this.account();
+    if (user.role === 'super_admin') throw new Error('Employer accounts do not track attendance.');
+    if (this.activeDay()) throw new Error('You already have an open attendance day.');
+    const instant = this.clock().toISOString(); const wall = this.wall(instant); const snapshot = this.getSnapshot();
+    const yesterday = previousDate(wall.date); const previous = snapshot.schedules?.[yesterday];
+    const date = previous?.endTime < previous?.startTime && wall.time < previous.endTime ? yesterday : wall.date;
+    const shift = snapshot.schedules?.[date];
+    if (!shift?.startTime) throw new Error('No downloaded schedule for this date. Connect and click Sync Now first.');
+    const joined = user.joinDate ? new Date(user.joinDate).toISOString().slice(0, 10) : null;
+    if (joined && date < joined) throw new Error('You cannot clock in before your joining date.');
+    const existing = this.store.get(this.owner, 'day:' + date);
+    const central = snapshot.attendance?.find(row => row.date === date);
+    if (existing?.clockInAt || central?.clockIn) throw new Error('Attendance already exists for this day. Sync and review it before continuing.');
+    let early = Number(shift.startTime.slice(0, 2)) * 60 + Number(shift.startTime.slice(3)) - (Number(wall.time.slice(0, 2)) * 60 + Number(wall.time.slice(3)));
+    if (early > 720) early -= 1440;
+    if (early > Number(shift.earlyLoginWindow ?? 120) && reason.trim().length < 10) throw new Error('Enter an early clock-in reason of at least 10 characters.');
+    this.saveDay({ date, clockInAt: instant, clockOutAt: null, reason, baseUpdatedAt: central?.updatedAt ? new Date(central.updatedAt).toISOString() : null, workProgress: [{ type: 'task', taskDetails: '', startTime: wall.time, endTime: null, status: 'work_in_progress', remarks: '' }], breaks: [], note: '', revision: 0 });
+    return this.state();
+  }
+  updateWork({ taskDetails, remarks = '', note = '' }) {
+    this.account(); const day = this.activeDay();
+    if (!day) throw new Error('Clock in before saving work.');
+    if (typeof taskDetails !== 'string' || taskDetails.length > 2000 || remarks.length > 2000 || note.length > 4000) throw new Error('Work text is too long.');
+    let row = day.workProgress.findLast(item => !item.endTime);
+    if (!row) { row = { type: 'task', startTime: this.wall().time, endTime: null, status: 'work_in_progress' }; day.workProgress.push(row); }
+    Object.assign(row, { taskDetails, remarks }); day.note = note;
+    this.saveDay(day); return this.state();
+  }
+  endTask() {
+    this.account(); const day = this.activeDay(); const row = day?.workProgress.findLast(item => !item.endTime);
+    if (!row || !row.taskDetails.trim()) throw new Error('Save the task details before ending the task.');
+    row.endTime = this.wall().time; row.status = 'completed';
+    this.saveDay(day); return this.state();
+  }
+  breakAction({ ruleIdx, end = false }) {
+    this.account(); const day = this.activeDay();
+    if (!day) throw new Error('Clock in before recording a break.');
+    const open = day.breaks.find(row => !row.end);
+    if (end) {
+      if (!open) throw new Error('No break is running.');
+      open.end = this.wall().time;
+    } else {
+      if (open) throw new Error('End the current break first.');
+      const rule = this.getSnapshot().schedules?.[day.date]?.breaks?.[ruleIdx];
+      if (!rule) throw new Error('Choose a downloaded break rule.');
+      if (day.breaks.filter(row => row.ruleIdx === ruleIdx).length >= Number(rule.maxCount ?? 1)) throw new Error('The daily limit for this break has been reached.');
+      day.breaks.push({ type: rule.type, name: rule.name || rule.type, ruleIdx, start: this.wall().time, end: null });
+    }
+    this.saveDay(day); return this.state();
+  }
+  queueDays() {
+    for (const { value: day } of this.store.list(this.owner, 'day:')) {
+      if (!day.dirty || this.store.pending(this.owner).some(row => row.kind === 'attendance' && row.meta.date === day.date)) continue;
+      const { date, clockInAt, clockOutAt, reason, baseUpdatedAt, workProgress, breaks, note } = day;
+      this.store.enqueue(this.owner, 'attendance', { date, clockInAt, clockOutAt, reason, baseUpdatedAt, workProgress, breaks, note }, { date, revision: day.revision });
+    }
+  }
+  async clockOut() {
+    this.account(); const day = this.activeDay();
+    if (!day) throw new Error('You are not clocked in.');
+    day.clockOutAt = this.clock().toISOString(); const end = this.wall(day.clockOutAt).time;
+    for (const row of day.workProgress) if (!row.endTime) { row.endTime = end; row.status = 'pending'; }
+    for (const row of day.breaks) if (!row.end) row.end = end;
+    this.store.transaction(() => { this.saveDay(day); this.queueDays(); });
+    await this.sync(); return this.state();
+  }
+  async submit({ kind, payload }) {
+    this.account();
+    if (!['leave', 'permission'].includes(kind)) throw new Error('Invalid request type.');
+    if (kind === 'permission') {
+      if (payload.requestType !== 'permission' || !/^\d{4}-\d{2}-\d{2}$/.test(payload.payload?.date || '') || !/^\d{2}:\d{2}$/.test(payload.payload?.startTime || '') || !/^\d{2}:\d{2}$/.test(payload.payload?.endTime || '') || String(payload.reason || '').trim().length < 10 || String(payload.reason).length > 300) throw new Error('Enter a date, permission times and a reason of 10–300 characters.');
+    } else if (!payload.typeCode || !/^\d{4}-\d{2}-\d{2}$/.test(payload.from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(payload.to || '') || payload.to < payload.from || String(payload.reason || '').trim().length < 5 || String(payload.reason).length > 500) throw new Error('Enter a leave type, valid dates and a reason of 5–500 characters.');
+    this.store.enqueue(this.owner, kind, clone(payload));
+    await this.sync({ requestsOnly: true }); return this.state();
+  }
+  async sync({ requestsOnly = false } = {}) {
+    const account = this.account();
+    if (this.syncing) return this.state();
+    this.syncing = true; this.lastError = '';
+    try {
+      // An explicit identity check prevents a saved session for another
+      // employee from ever uploading this account's SQLite outbox.
+      const session = await this.request('/api/auth/me');
+      const remote = session.user || session;
+      if (String(remote._id || remote.id) !== String(account.user._id || account.user.id)) throw new Error('Sign in to the same employee account before syncing.');
+      if (!requestsOnly) this.store.transaction(() => this.queueDays());
+      let failed = false;
+      const attempted = new Set();
+      for (let batch = 0; batch < 100; batch++) {
+        const row = this.store.pending(this.owner).find(item => !attempted.has(item.id) && (!requestsOnly || item.kind !== 'attendance'));
+        if (!row) break;
+        attempted.add(row.id);
+        if (requestsOnly && row.kind === 'attendance') continue;
+        if (row.status === 'blocked') { failed = true; continue; }
+        try {
+          const data = await this.request('/api/desktop/sync', 'POST', row.operation);
+          if (data.operationId !== row.id) throw new Error('The server did not acknowledge this operation.');
+          this.store.transaction(() => {
+            if (row.kind === 'attendance') {
+              const day = this.store.get(this.owner, 'day:' + row.meta.date);
+              day.baseUpdatedAt = data.result.version; day.dirty = day.revision !== row.meta.revision;
+              day.serverRecord = data.result.record;
+              this.store.put(this.owner, 'day:' + day.date, day);
+            }
+            this.store.finish(this.owner, row.id, data.result);
+            if (!requestsOnly) this.queueDays();
+          });
+        } catch (e) {
+          const blocked = [400, 403, 404, 409, 422].includes(e.status);
+          this.store.failed(this.owner, row.id, e.message, blocked); failed = true; this.lastError = e.message;
+          if (!blocked) break;
+        }
+      }
+      const snapshot = await this.request('/api/desktop/snapshot');
+      if (String(snapshot.user?._id) !== String(account.user._id || account.user.id)) throw new Error('Account changed during sync.');
+      this.store.put(this.owner, 'snapshot', snapshot);
+      account.user = snapshot.user;
+      account.validUntil = new Date(this.clock().getTime() + 7 * 86400000).toISOString();
+      this.store.put(this.owner, 'account', account);
+      if (!failed) this.store.put(this.owner, 'lastSync', this.clock().toISOString());
+      if (failed && !this.lastError) this.lastError = 'Some records need administrator review. Your local copy is preserved.';
+    } catch (e) { this.lastError = e.message; }
+    finally { this.syncing = false; }
+    return this.state();
+  }
+}
+module.exports = { DesktopService, normalizeServer, parts };

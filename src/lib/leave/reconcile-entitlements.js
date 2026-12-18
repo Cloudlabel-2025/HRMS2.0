@@ -14,6 +14,7 @@ import { payrollPeriod } from '@/lib/payroll-periods';
 import { canonicalLeaveCode } from './types';
 
 export async function reconcileEntitlements(userId, { session = null, preview = false, policy: suppliedPolicy = null, actor = null } = {}) {
+  session ||= mongoose.transactionAsyncLocalStorage?.getStore()?.session || null;
   if (!session && !preview) return mongoose.connection.transaction(tx => reconcileEntitlements(userId, { session: tx, actor, policy: suppliedPolicy }));
   const employee = await User.findById(userId).session(session).lean();
   if (!employee || ['employer', 'super_admin'].includes(employee.role)) return { skipped: true, reason: 'No employee leave entitlement' };
@@ -81,6 +82,7 @@ export async function reconcileEntitlements(userId, { session = null, preview = 
 
 // Update all affected stored payrolls along with the corrected leave ledger.
 export async function reconcileLeaveAndPayroll(userId, actor = null, policy = null, { session: existingSession = null, forceAllPayrolls = false } = {}) {
+  existingSession ||= mongoose.transactionAsyncLocalStorage?.getStore()?.session || null;
   const { runPayrollForMonth } = await import('@/lib/payroll-run-engine');
   const execute = async session => {
     const result = await reconcileEntitlements(userId, { session, actor, policy });

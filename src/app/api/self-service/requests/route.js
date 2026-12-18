@@ -94,7 +94,7 @@ export async function POST(req) {
     const ip = req.headers.get('x-forwarded-for') || '';
     const validation = validateRequest(CreateSelfServiceRequestSchema, body);
     if (!validation.valid) {
-      auditLog('Self-Service Request Failed', 'SelfService', user._id, `Validation failed: ${validation.error}`, 'low', ip, null, user._id);
+      await auditLog('Self-Service Request Failed', 'SelfService', user._id, `Validation failed: ${validation.error}`, 'low', ip, null, user._id);
       return fail(`Validation failed: ${validation.error}`, 400);
     }
 
@@ -122,24 +122,24 @@ export async function POST(req) {
 
     const identityId = user.identityId;
     if (!identityId) {
-      auditLog('Self-Service Request Failed', 'SelfService', user._id, 'Identity link not found', 'low', ip, null, user._id);
+      await auditLog('Self-Service Request Failed', 'SelfService', user._id, 'Identity link not found', 'low', ip, null, user._id);
       return fail('Identity link not found for this user', 404);
     }
 
     const identity = await UsrIdentity.findById(identityId);
     if (!identity) {
-      auditLog('Self-Service Request Failed', 'SelfService', user._id, 'Identity record not found', 'low', ip, null, user._id);
+      await auditLog('Self-Service Request Failed', 'SelfService', user._id, 'Identity record not found', 'low', ip, null, user._id);
       return fail('Identity not found', 404);
     }
 
     const profile = await EmpProfile.findOne({ identityId: identity._id });
     if (!profile) {
-      auditLog('Self-Service Request Failed', 'SelfService', user._id, 'Employment profile not found', 'low', ip, null, user._id);
+      await auditLog('Self-Service Request Failed', 'SelfService', user._id, 'Employment profile not found', 'low', ip, null, user._id);
       return fail('Employment profile not found', 404);
     }
 
     if (body.requestType === 'resignation' && ['notice_period', 'resigned', 'terminated', 'retired', 'alumni'].includes(profile.employmentStatus)) {
-      auditLog('Self-Service Request Failed', 'SelfService', user._id, 'Resignation request failed: profile already separated', 'low', ip, null, user._id);
+      await auditLog('Self-Service Request Failed', 'SelfService', user._id, 'Resignation request failed: profile already separated', 'low', ip, null, user._id);
       return fail('This profile is already separated', 400);
     }
 
@@ -174,7 +174,7 @@ export async function POST(req) {
         shiftStart: dayInfo.shiftStart, shiftEnd: dayInfo.shiftEnd,
       });
       if (!windowCheck.valid) {
-        auditLog('Self-Service Request Failed', 'SelfService', user._id, `Permission window rejected: ${windowCheck.error}`, 'low', ip, null, user._id);
+        await auditLog('Self-Service Request Failed', 'SelfService', user._id, `Permission window rejected: ${windowCheck.error}`, 'low', ip, null, user._id);
         return fail(windowCheck.error, 400);
       }
       const durationMins = permissionDurationMins(startTime, endTime);
@@ -202,7 +202,7 @@ export async function POST(req) {
         'payload.date': date,
       }).lean();
       if (existingForDate) {
-        auditLog('Self-Service Request Failed', 'SelfService', user._id, `Duplicate permission request for ${date}`, 'low', ip, null, user._id);
+        await auditLog('Self-Service Request Failed', 'SelfService', user._id, `Duplicate permission request for ${date}`, 'low', ip, null, user._id);
         return fail('Only one permission is allowed per day. You already have a permission request for this date.', 409);
       }
 
@@ -216,7 +216,7 @@ export async function POST(req) {
           to: { $gte: date },
         }).lean();
         if (leaveConflict) {
-          auditLog('Self-Service Request Failed', 'SelfService', user._id, `Leave already registered for ${date}`, 'low', ip, null, user._id);
+          await auditLog('Self-Service Request Failed', 'SelfService', user._id, `Leave already registered for ${date}`, 'low', ip, null, user._id);
           return fail(`You already have a ${leaveConflict.status} leave covering ${date}. A day can hold either a leave or a permission, not both.`, 409);
         }
       } catch (e) {
@@ -239,7 +239,7 @@ export async function POST(req) {
       const usage = await getPermissionUsageForCycle(profile._id, fromDate, toDate);
       const remaining = Math.max(0, allowance - usage.totalUsed);
       if (durationMins > remaining) {
-        auditLog('Self-Service Request Failed', 'SelfService', user._id, `Permission allowance exceeded for cycle ${fromDate} to ${toDate} (remaining ${remaining}m)`, 'low', ip, null, user._id);
+        await auditLog('Self-Service Request Failed', 'SelfService', user._id, `Permission allowance exceeded for cycle ${fromDate} to ${toDate} (remaining ${remaining}m)`, 'low', ip, null, user._id);
         return fail(`Permission allowance exceeded. You have ${remaining} mins remaining in this cycle (${fromDate} to ${toDate}) of ${allowance} mins.`, 409);
       }
 
@@ -262,7 +262,7 @@ export async function POST(req) {
     }
     const existingPending = await SelfServiceRequest.findOne(pendingQuery);
     if (existingPending) {
-      auditLog('Self-Service Request Failed', 'SelfService', user._id, `Already has pending ${body.requestType} request`, 'low', ip, null, user._id);
+      await auditLog('Self-Service Request Failed', 'SelfService', user._id, `Already has pending ${body.requestType} request`, 'low', ip, null, user._id);
       return fail(body.requestType === 'permission' ? 'You already have a pending permission request for this date' : 'You already have a pending request of this type', 409);
     }
 
