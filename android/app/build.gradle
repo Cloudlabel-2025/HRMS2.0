@@ -1,5 +1,9 @@
 apply plugin: 'com.android.application'
 
+def hrmsSigning = new Properties()
+def hrmsSigningFile = rootProject.file('../.tools/signing/release.properties')
+if (hrmsSigningFile.exists()) hrmsSigningFile.withInputStream { hrmsSigning.load(it) }
+
 android {
     namespace = "com.cloudlabel.hrms"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +11,8 @@ android {
         applicationId "com.cloudlabel.hrms"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 12
+        versionName "1.2.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +20,19 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        hrmsRelease {
+            if (hrmsSigningFile.exists()) {
+                storeFile file(hrmsSigning['storeFile'])
+                storePassword hrmsSigning['storePassword']
+                keyAlias hrmsSigning['keyAlias']
+                keyPassword hrmsSigning['keyPassword']
+            }
+        }
+    }
     buildTypes {
         release {
+            if (hrmsSigningFile.exists()) signingConfig signingConfigs.hrmsRelease
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

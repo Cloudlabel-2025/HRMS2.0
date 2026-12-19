@@ -28,6 +28,7 @@ function fixture(t) {
   store.put('employee', 'snapshot', snapshot);
   const raw = async (url, options) => {
     calls.push({ url, ...options }); if (offline) throw new Error('Network unavailable');
+    if (url.endsWith('/api/profile/avatar')) return { status:200,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify({success:true,data:{profilePhoto:options.method === 'DELETE' ? '' : '/uploads/profile-photos/test.jpg'}})) };
     if (url.includes('/api/reports')) return { status: 200, headers: { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=report.xlsx' }, body: Buffer.from([80,75,3,4,0,255]) };
     return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ success: true, data: { originalEndpoint: url } })) };
   };
@@ -36,6 +37,15 @@ function fixture(t) {
   return { store, service, bridge, snapshot, calls, receipts, send, offline: value => { offline = value; } };
 }
 const json = result => JSON.parse(result.body.toString()).data;
+
+test('profile photo upload and removal refresh the local account before reloading the existing UI', async t => {
+  const f=fixture(t);
+  assert.equal((await f.send('/api/profile/avatar','POST')).status,200);
+  assert.equal(f.service.account().user.profilePhoto,'/uploads/profile-photos/test.jpg');
+  assert.equal(json(await f.send('/api/auth/bootstrap')).user.profilePhoto,'/uploads/profile-photos/test.jpg');
+  assert.equal((await f.send('/api/profile/avatar','DELETE')).status,200);
+  assert.equal(f.service.getSnapshot().user.profilePhoto,'');
+});
 
 test('the current attendance API saves worksheet rows in SQLite without cloud calls', async t => {
   const f = fixture(t); f.offline(true);
@@ -130,7 +140,7 @@ test('loopback gateway protects SQLite APIs and forwards the current UI routes o
   const visited = [];
   const next = http.createServer((req,res) => { visited.push(req.url); res.end('Existing HRMS interface'); });
   await new Promise(resolve => next.listen(0,'127.0.0.1',resolve));
-  const bridge = { handle: async () => ({ status: 200, headers: { 'content-type':'application/json' }, body: Buffer.from('{"local":true}') }) };
+  const bridge = { service:{server:'https://hrms-2-0-gamma.vercel.app'}, handle: async () => ({ status: 200, headers: { 'content-type':'application/json' }, body: Buffer.from('{"local":true}') }) };
   const gateway = await startGateway({ nextPort: next.address().port, bridge });
   t.after(async () => { await new Promise(resolve => gateway.server.close(resolve)); await new Promise(resolve => next.close(resolve)); });
   assert.equal((await fetch(gateway.origin + '/api/dashboard')).status, 403);
@@ -139,5 +149,8 @@ test('loopback gateway protects SQLite APIs and forwards the current UI routes o
   assert.equal((await fetch(gateway.origin + '/dashboard',{ headers:{cookie} })).status, 200);
   assert.equal((await fetch(gateway.origin + '/api/dashboard',{ headers:{cookie} })).status, 200);
   assert.equal((await fetch(gateway.origin + '/api/dashboard',{ headers:{cookie,origin:'https://unrelated.example'} })).status, 403);
+  const uploaded = await fetch(gateway.origin+'/uploads/project-documents/example.pdf',{headers:{cookie},redirect:'manual'});
+  assert.equal(uploaded.status,302);
+  assert.equal(uploaded.headers.get('location'),'https://hrms-2-0-gamma.vercel.app/uploads/project-documents/example.pdf');
   assert.deepEqual(visited, ['/dashboard']);
 });

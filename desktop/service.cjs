@@ -1,4 +1,5 @@
 const { scryptSync, randomBytes, timingSafeEqual, createHash } = require('node:crypto');
+const { DEFAULT_SERVER, PREVIOUS_SERVERS } = require('./backend.cjs');
 
 const clone = value => JSON.parse(JSON.stringify(value));
 function normalizeServer(value) {
@@ -15,9 +16,10 @@ function previousDate(date) { return new Date(Date.parse(date + 'T12:00:00Z') - 
 function pinHash(pin, salt) { return scryptSync(pin, salt, 32); }
 
 class DesktopService {
-  constructor({ store, transport, server = 'https://hrms-2-0-one.vercel.app', clock = () => new Date(), resetSession = async () => {} }) {
+  constructor({ store, transport, server = DEFAULT_SERVER, clock = () => new Date(), resetSession = async () => {} }) {
     this.store = store; this.transport = transport; this.clock = clock; this.resetSession = resetSession;
-    this.server = normalizeServer(store.get('device', 'server', server));
+    const savedServer = store.get('device', 'server', server);
+    this.server = normalizeServer(PREVIOUS_SERVERS.includes(savedServer) ? server : savedServer);
     this.owner = null; this.syncing = false; this.lastError = ''; this.unlockAttempts = 0; this.unlockAfter = 0;
   }
   async request(path, method = 'GET', body) {
@@ -38,6 +40,7 @@ class DesktopService {
   account() {
     if (!this.owner) throw new Error('Unlock the app first.');
     const account = this.store.get(this.owner, 'account');
+    if (account?.migratedTo) { this.owner = null; throw new Error(`This account moved to ${account.migratedTo}. Sign in at that server address.`); }
     if (!account || new Date(account.validUntil) < this.clock()) { this.owner = null; throw new Error('Connect and sign in again to renew offline access.'); }
     return account;
   }
@@ -53,12 +56,23 @@ class DesktopService {
     this.lastLogin = data;
     const userId = String(data.user._id || data.user.id);
     const owner = createHash('sha256').update(this.server + '|' + userId).digest('hex');
+    const previousOwner = this.store.get('device', 'lastAccount');
+    const previousAccount = previousOwner && this.store.get(previousOwner, 'account');
+    const targetAccount = this.store.get(owner, 'account');
+    if (targetAccount?.migratedTo) throw new Error(`This account moved to ${targetAccount.migratedTo}. Use that server address.`);
     const salt = randomBytes(16).toString('hex');
     this.owner = owner;
     try {
       const snapshot = data.user.portalAccess === 'alumni' ? { user: data.user, settings: {} } : await this.request('/api/desktop/snapshot');
       if (String(snapshot.user?._id) !== userId) throw new Error('The server returned another account.');
       this.store.transaction(() => {
+        const approved = snapshot.previousServerOrigins || [];
+        const sameUser = String(previousAccount?.user?._id || previousAccount?.user?.id) === userId
+          && String(previousAccount?.user?.email || previousAccount?.email || '').trim().toLowerCase() === String(snapshot.user?.email || email).trim().toLowerCase();
+        if (previousOwner && previousOwner !== owner && sameUser && approved.includes(previousAccount.server)) {
+          this.store.migrateProfile(previousOwner, owner);
+          this.store.put(previousOwner, 'account', { ...previousAccount, migratedTo: this.server });
+        }
         this.store.put(owner, 'account', { user: { ...snapshot.user, portalAccess: data.user.portalAccess || 'hrms', visibleDepartments: data.user.visibleDepartments || [] }, server: this.server, email: data.user.email || email, salt, pin: pinHash(pin, salt).toString('hex'), validUntil: new Date(this.clock().getTime() + 7 * 86400000).toISOString() });
         this.store.put(owner, 'snapshot', snapshot);
         this.store.put('device', 'lastAccount', owner);

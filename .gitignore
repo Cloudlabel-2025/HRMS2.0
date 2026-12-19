@@ -53,3 +53,11 @@ next-env.d.ts
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+/server-dist/
+/deploy/private/
+/.tools/
+/mobile/dist/
+/mobile/.test-dist/
+/mobile-release/
+*.keystore
+*.jks

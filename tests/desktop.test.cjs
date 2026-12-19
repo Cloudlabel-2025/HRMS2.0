@@ -7,6 +7,18 @@ const { LocalStore } = require('../desktop/store.cjs');
 const { DesktopService, normalizeServer } = require('../desktop/service.cjs');
 const { encryptedCodec } = require('../desktop/encryption.cjs');
 
+test('new installations and legacy Vercel profiles select the new backend without deleting local data', t => {
+  const store = new LocalStore(':memory:'); t.after(() => store.close());
+  const create = () => new DesktopService({ store, transport: async () => { throw new Error('Unexpected network call'); } });
+  assert.equal(create().server, 'https://hrms-2-0-gamma.vercel.app');
+  store.put('device', 'server', 'https://hrms-2-0-one.vercel.app');
+  store.put('old-owner', 'day:2026-12-18', { dirty: true });
+  assert.equal(create().server, 'https://hrms-2-0-gamma.vercel.app');
+  assert.equal(store.get('old-owner', 'day:2026-12-18').dirty, true);
+  store.put('device', 'server', 'https://custom-hrms.example.invalid');
+  assert.equal(create().server, 'https://custom-hrms.example.invalid');
+});
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'hrms-desktop-test-'));
   const filename = join(dir, 'test.sqlite');
@@ -30,7 +42,7 @@ function fixture(t) {
     }
     throw new Error('Unexpected URL ' + url);
   };
-  const create = () => new DesktopService({ store, transport, clock: () => now });
+  const create = () => new DesktopService({ store, transport, server: 'https://hrms-2-0-one.vercel.app', clock: () => now });
   let service = create();
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   return {
@@ -169,4 +181,27 @@ test('local encryption survives reopening and detects tampered ciphertext', asyn
   assert.deepEqual(reopened.decode(value), { task: 'Confidential work' });
   const changed = Buffer.from(value); changed[changed.length - 1] ^= 1;
   assert.throws(() => reopened.decode(changed));
+});
+
+test('approved backend migration preserves pending attendance IDs and local work', async t => {
+  const f = fixture(t); await f.login(); const previousOwner = f.service.owner;
+  f.service.clockIn(); f.service.updateWork({ taskDetails: 'Work waiting on the old backend' });
+  f.offline(true); f.time('2026-12-18T12:30:00Z'); await f.service.clockOut();
+  const id = f.store.pending(previousOwner)[0].id;
+  const oldServer = f.service.server; f.service.lock(); f.offline(false);
+  f.snapshot.previousServerOrigins = [oldServer];
+  const moved = await f.service.login({ email: f.user.email, password: 'test-only', pin: '123456', server: 'https://new-backend.example' });
+  assert.notEqual(f.service.owner, previousOwner);
+  assert.equal(moved.pending[0].id, id); assert.equal(moved.days[0].workProgress[0].taskDetails, 'Work waiting on the old backend');
+  assert.equal(f.store.pending(previousOwner).length, 0);
+  assert.equal(f.store.get(previousOwner, 'account').migratedTo, 'https://new-backend.example');
+  await f.service.sync(); assert.equal(f.service.state().pending.length, 0); assert.ok(f.receipts.has(id));
+});
+
+test('a different backend cannot silently take pending local data without an approved origin', async t => {
+  const f = fixture(t); await f.login(); const previousOwner = f.service.owner;
+  f.service.clockIn(); f.offline(true); f.time('2026-12-18T12:30:00Z'); await f.service.clockOut();
+  f.service.lock(); f.offline(false);
+  const state = await f.service.login({ email: f.user.email, password: 'test-only', pin: '123456', server: 'https://different-backend.example' });
+  assert.equal(state.pending.length, 0); assert.equal(f.store.pending(previousOwner).length, 1);
 });

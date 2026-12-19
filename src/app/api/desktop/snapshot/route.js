@@ -35,12 +35,15 @@ export async function GET(req) {
     }
     const source = user.toObject();
     const safeUser = Object.fromEntries(['_id', 'name', 'email', 'role', 'department', 'designation', 'joinDate',
-      'shift', 'shiftId', 'status', 'identityId', 'profileId', 'avatar'].map(key => [key, source[key]]));
+      'shift', 'shiftId', 'status', 'identityId', 'profileId', 'avatar', 'profilePhoto'].map(key => [key, source[key]]));
     const department = user.department ? await Department.findOne({ name: user.department }).select('visibleDepartments').lean() : null;
     safeUser.visibleDepartments = department?.visibleDepartments || [];
     const policy = user.role === 'super_admin' ? null : await resolvePolicyForUser(user);
     const leaveTypes = (policy?.leaveTypeConfigs || []).filter(type => type.enabled !== false).map(type => ({ code: type.code, name: type.name }));
-    return ok({ user: safeUser, attendance, leaves, requests, payrolls, tasks, leaveTypes,
+    const previousServerOrigins = ['https://hrms-2-0-one.vercel.app', 'https://hrms-20.vercel.app', 'https://hrms-five-rho.vercel.app', ...(process.env.HRMS_PREVIOUS_ORIGINS || '').split(',')].map(value => {
+      try { const url = new URL(value.trim()); return url.protocol === 'https:' && !url.username && !url.password ? url.origin : null; } catch { return null; }
+    }).filter((value, index, all) => value && all.indexOf(value) === index);
+    return ok({ user: safeUser, attendance, leaves, requests, payrolls, tasks, leaveTypes, previousServerOrigins,
       schedules, holidays, settings: config?.value || {}, serverTime: new Date().toISOString() });
   } catch (e) { return fail(e.message, 500); }
 }

@@ -21,6 +21,17 @@ class LocalStore {
     return this.db.prepare('SELECT key,value FROM records WHERE owner=? AND substr(key,1,?)=? ORDER BY key DESC').all(owner, prefix.length, prefix).map(row => ({ key: row.key, value: this.codec.decode(row.value) }));
   }
   removePrefix(owner, prefix) { this.db.prepare('DELETE FROM records WHERE owner=? AND substr(key,1,?)=?').run(owner, prefix.length, prefix); }
+  migrateProfile(from, to) {
+    // Called within the login transaction after authenticating the same user
+    // on a backend that explicitly recognizes the previous origin.
+    const rows = this.list(from, '').filter(row => !['account','snapshot','lastSync','cacheEpoch'].includes(row.key) && !row.key.startsWith('api-cache:'));
+    for (const row of rows) {
+      const existing = this.get(to, row.key);
+      if (existing !== null && JSON.stringify(existing) !== JSON.stringify(row.value)) throw new Error('Both server profiles contain local data. Export a backup and reconcile the profiles before migrating.');
+    }
+    for (const row of rows) this.put(to, row.key, row.value);
+    this.db.prepare('UPDATE outbox SET owner=? WHERE owner=?').run(to, from);
+  }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); this.db.exec('COMMIT'); return result; }

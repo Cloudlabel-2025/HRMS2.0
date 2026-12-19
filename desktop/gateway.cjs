@@ -16,6 +16,10 @@ async function startGateway({ nextPort, bridge }) {
     }
     let decodedPath;
     try { decodedPath = decodeURIComponent(parsed.pathname); } catch { res.writeHead(400); res.end(); return; }
+    if (decodedPath.startsWith('/uploads/')) {
+      res.writeHead(302, { Location: new URL(parsed.pathname + parsed.search, bridge.service.server).href, 'Cache-Control':'no-store' });
+      res.end(); return;
+    }
     if (/^\/api(?:\/|$)/.test(decodedPath)) {
       let size = 0; const chunks = [];
       try {

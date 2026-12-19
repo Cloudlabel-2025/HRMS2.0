@@ -230,6 +230,15 @@ class InterfaceBridge {
           ...(data ? { data: redact(data) } : { body: body.toString('base64') }), savedAt: new Date().toISOString(), submitted: false });
       }
       const result = await this.remote(url, method, headers, body);
+      if (pathname === '/api/profile/avatar' && result.status >= 200 && result.status < 300) {
+        const updated = JSON.parse(result.body.toString()).data;
+        if (typeof updated?.profilePhoto === 'string') {
+          const account = this.service.account(); account.user.profilePhoto = updated.profilePhoto;
+          this.store.put(this.service.owner,'account',account);
+          const snapshot = this.service.getSnapshot(); snapshot.user.profilePhoto = updated.profilePhoto;
+          this.store.put(this.service.owner,'snapshot',snapshot);
+        }
+      }
       if (draftKey && result.status < 300) this.store.put(this.service.owner, draftKey, { url, method, submitted: true, submittedAt: new Date().toISOString() });
       return result;
     } catch (e) { return response(e.message, e.status || 503); }
