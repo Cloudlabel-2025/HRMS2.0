@@ -1,6 +1,6 @@
 # Current HRMS in a Windows EXE
 
-The EXE packages the existing Next.js HRMS interface from `src/app` and `src/components`. It uses the same login, dashboard, sidebar, attendance worksheet and every existing module. There is no separate employee dashboard or duplicated frontend. Desktop-only additions are PIN/server fields on the existing login and local-storage status / Sync Now in the existing topbar. Normal web users do not see these controls.
+The EXE packages the existing Next.js HRMS interface from `src/app` and `src/components`. It uses the same login, dashboard, sidebar, attendance worksheet and every existing module. Native additions include saved accounts, a configurable server address and local-storage status / Sync Now in the existing topbar. Saved accounts use the existing HRMS password. See [the native app guide](../docs/native-apps.md) for current installers and Android instructions.
 
 ## Storage and hosting
 
@@ -12,8 +12,8 @@ The full interface and every existing module are available inside the EXE. Share
 
 ## Workflow
 
-1. Sign in on the existing HRMS login using your current credentials. Choose a 6–12 digit app PIN for offline unlock. Password setup, password recovery and required login actions use their original screens in the EXE.
-2. Unlock the saved account offline using that PIN. Cached access expires seven days after a successful authenticated sync. Your password is not saved.
+1. Sign in online using your HRMS email and password. Password setup, password recovery and required login actions use their original screens in the EXE.
+2. Choose the saved account and enter the same HRMS password. No separate PIN is needed. Offline access expires seven days after a successful authenticated sync; only a protected password verifier is saved.
 3. Use the existing attendance worksheet, task controls, breaks and notes. Its API saves write to local SQLite. The existing 800 ms task debounce and blur saves are retained. Clock timestamps preserve the original device instants.
 4. Clock-out persists the completed day and attempts uploading pending changes. Failed uploads remain on disk across restarts. Opening the app does not automatically upload unfinished attendance.
 5. Leave and permission requests save locally and attempt submission immediately. Offline requests are explicitly marked pending sync; they are not approved or delivered yet. They retry on Sync Now or network reconnection while the app is open. The central policy/date checks may reject a request that is no longer valid when it arrives.
@@ -44,9 +44,9 @@ npm run desktop:test
 npm run desktop:build
 ```
 
-`desktop:interface` builds the same Next.js source as the web app with standalone output and stages the compiled interface without private environment files. `desktop:dev` builds it and launches Electron. `desktop:build` creates `desktop-release/HRMS-Desktop-Setup-1.1.0.exe`; `win-unpacked/HRMS Desktop.exe` is runnable with its accompanying resources. The initial installer is unsigned.
+`desktop:interface` builds the same Next.js source as the web app with standalone output and stages the compiled interface without private environment files. `desktop:dev` builds it and launches Electron. `desktop:build` creates a versioned installer in `desktop-release/`; the version comes from `desktop/package.json`. The installer is unsigned. Generated staging folders and unpacked builds can be deleted after packaging; the build commands regenerate them.
 
-The default server is `https://hrms-2-0-one.vercel.app`. It can be changed on the existing login screen. Central hosting must be available, with `/api/desktop/snapshot` and `/api/desktop/sync` deployed, before the first online sign-in. MongoDB must support transactions, as Atlas does. Desktop storage reduces recurring cloud work but does not remove hosting costs, central data growth or scheduled jobs.
+The default server is `https://hrms-2-0-gamma.vercel.app`. It can be changed on the existing login screen. Central hosting must be available, with `/api/desktop/snapshot` and `/api/desktop/sync` deployed, before the first online sign-in. MongoDB must support transactions, as Atlas does. Desktop storage reduces recurring cloud work but does not remove hosting costs, central data growth or scheduled jobs.
 
 The test suite exercises SQLite restart durability, encryption, replay, actual MongoDB transactions, policy enforcement, the current-interface API adapter, binary/multipart compatibility and loopback access controls. Tests use synthetic data and an isolated MongoDB replica set.
 
