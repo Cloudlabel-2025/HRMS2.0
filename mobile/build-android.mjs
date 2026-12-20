@@ -27,6 +27,7 @@ try { await access(keystore); await access(properties); } catch {
 await writeFile(path.join(root,'android/local.properties'),`sdk.dir=${env.ANDROID_HOME.replaceAll('\\','/')}\n`);
 await run(path.join(process.env.SystemRoot || 'C:\\Windows','System32','cmd.exe'),['/d','/c','gradlew.bat','--no-daemon','--console=plain','testDebugUnitTest','assembleRelease'],{cwd:path.join(root,'android')});
 await mkdir(path.join(root,'mobile-release'),{recursive:true});
-const artifact = path.join(root,'mobile-release/HRMS-Android-1.2.0.apk');
+const version=JSON.parse(await readFile(path.join(root,'desktop/package.json'),'utf8')).version;
+const artifact = path.join(root,`mobile-release/HRMS-Android-${version}.apk`);
 await cp(path.join(root,'android/app/build/outputs/apk/release/app-release.apk'),artifact);
 console.log(`Built ${artifact}`);

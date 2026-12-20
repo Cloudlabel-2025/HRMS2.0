@@ -3,12 +3,14 @@ import { useState, useLayoutEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useAuth, isDevAdminEmail } from '@/lib/auth';
 import DesktopLoginFields from '@/components/DesktopLoginFields';
+import SavedAccountsLogin from '@/components/SavedAccountsLogin';
 
 export default function LoginPage() {
   const { login, user, loading: authLoading } = useAuth();
   const justLoggedIn = useRef(false);
   const [form, setForm] = useState({ email: '', password: '' });
-  const [desktopOptions, setDesktopOptions] = useState({ desktopPin: '', desktopServer: '' });
+  const [desktopOptions, setDesktopOptions] = useState({ desktopServer: '' });
+  const [savedMode,setSavedMode]=useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -68,12 +70,7 @@ export default function LoginPage() {
     }
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    const result = await login(form.email, form.password, desktopOptions);
-    setLoading(false);
+  const finishLogin = result => {
     if (result.success) {
       justLoggedIn.current = true;
       if (isDevAdminEmail(result.user?.email)) {
@@ -91,6 +88,11 @@ export default function LoginPage() {
     } else {
       setError(result.error);
     }
+  };
+  const handleSubmit = async (e) => {
+    e.preventDefault();setError('');setLoading(true);
+    try {finishLogin(await login(form.email,form.password,desktopOptions));}
+    catch (error) {setError(error.message);} finally {setLoading(false);}
   };
 
   return (
@@ -115,7 +117,8 @@ export default function LoginPage() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit}>
+          <SavedAccountsLogin login={login} onResult={finishLogin} onModeChange={setSavedMode}/>
+          <form onSubmit={handleSubmit} hidden={savedMode}>
             <div className="mb-3">
               <label className="form-label" style={{ fontSize: 13, fontWeight: 600 }}>Email Address</label>
               <div style={{ position: 'relative' }}>
@@ -158,15 +161,7 @@ export default function LoginPage() {
               </div>
             </div>
 
-            <DesktopLoginFields options={desktopOptions} onChange={setDesktopOptions} busy={loading} onOffline={async () => {
-              setLoading(true); setError('');
-              try {
-                const result = await login('', '', { desktopOffline: true, desktopPin: desktopOptions.desktopPin });
-                if (result.success) { justLoggedIn.current = true; window.location.replace(result.user?.portalAccess === 'alumni' ? '/alumni' : '/dashboard'); }
-                else setError(result.error);
-              } catch (error) { setError(error.message); }
-              finally { setLoading(false); }
-            }} />
+            <DesktopLoginFields options={desktopOptions} onChange={setDesktopOptions}/>
             <button type="submit" className="btn btn-primary w-100" disabled={loading} style={{ padding: '10px', fontWeight: 600 }} suppressHydrationWarning>
               {loading ? <><span className="spinner-border spinner-border-sm me-2" />Signing in...</> : 'Sign In'}
             </button>

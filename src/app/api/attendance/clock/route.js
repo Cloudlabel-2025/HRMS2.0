@@ -446,7 +446,9 @@ export async function POST(req) {
             record._id
           );
         }
-        await auditLog('Clock In (Leave Day)', 'Attendance', user._id, `Clocked in on approved ${onLeave.type} day`, 'medium', ip, null, user._id);
+        await auditLog(isNonWorkingDay ? 'Clock In (Non-Working Day)' : 'Clock In (Leave Day)', 'Attendance', user._id,
+          isNonWorkingDay ? `Clocked in on ${holidays[0]?.name || 'a weekly off'} day`
+            : `Clocked in on approved ${onLeave.type} day`, 'medium', ip, null, user._id);
       }
 
       // Reconcile used vs granted on the permission request so unused time

@@ -38,6 +38,12 @@ function fixture(t) {
 }
 const json = result => JSON.parse(result.body.toString()).data;
 
+test('saved account names are available while an asynchronous sign-out finishes, without credential data', t => {
+  const f=fixture(t),accounts=f.bridge.status().accounts;
+  assert.equal(accounts.length,1);assert.equal(accounts[0].name,'Existing UI employee');
+  assert.equal(accounts[0].credential,undefined);assert.equal(accounts[0].pin,undefined);
+});
+
 test('profile photo upload and removal refresh the local account before reloading the existing UI', async t => {
   const f=fixture(t);
   assert.equal((await f.send('/api/profile/avatar','POST')).status,200);

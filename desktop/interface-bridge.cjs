@@ -16,7 +16,7 @@ class InterfaceBridge {
     const state = this.service.state();
     return { locked: state.locked, server: state.server, pending: state.pending?.length || 0,
       dirtyDays: state.days?.filter(day => day.dirty).length || 0, conflicts: state.pending?.filter(row => row.status === 'blocked') || [],
-      lastSync: state.lastSync || null, lastError: state.lastError || '', hasAccount: state.hasAccount || false };
+      lastSync: state.lastSync || null, lastError: state.lastError || '', hasAccount: state.hasAccount || false, accounts:state.accounts || this.service.savedAccounts() };
   }
   async warm() {
     for (const url of ['/api/dashboard', '/api/leave/balance', '/api/self-service/me', '/api/employees/me', '/api/notifications', '/api/announcements?recent=1', '/api/self-service/permission-balance']) {
@@ -50,6 +50,7 @@ class InterfaceBridge {
       if (!this.inflight.has(key)) this.inflight.set(key, fetchRemote().finally(() => this.inflight.delete(key)));
       return await this.inflight.get(key);
     } catch (e) {
+      if (e.status === 401 && owner === this.service.owner) this.service.lock();
       if (method === 'GET' && cached && ![401,403].includes(e.status)) return { ...cached.response, body: Buffer.from(cached.response.body, 'base64'), headers: { ...cached.response.headers, 'x-hrms-local-cache': 'stale' } };
       fail(e.message || 'This action requires an online connection.', e.status || 503);
     }
@@ -114,6 +115,11 @@ class InterfaceBridge {
       const pathname = parsed.pathname;
       if (pathname === '/api/auth/bootstrap') return response({ user: this.service.owner ? this.service.account().user : null, settings: this.service.owner ? this.service.getSnapshot().settings : null });
       if (pathname === '/api/auth/login' && method === 'POST') {
+        if (data?.desktopSaved) {
+          const state=await this.service.loginSaved({accountId:data.desktopAccount,password:data.password,offline:!!data.desktopOffline});
+          if (!this.service.lastLogin?.desktopOffline) await this.warm();
+          return response({...this.service.lastLogin,user:state.user});
+        }
         if (data?.desktopOffline) {
           const state = this.service.unlock({ pin: data.desktopPin });
           return response({ user: state.user, desktopOffline: true });
@@ -126,7 +132,14 @@ class InterfaceBridge {
         try { await this.service.request(pathname, 'POST', {}); } catch { /* local lock must work offline */ }
         this.service.lock(); return response({ message: 'Signed out' });
       }
-      if (pathname.startsWith('/api/auth/') && pathname !== '/api/auth/me') return this.remote(url, method, headers, body, true);
+      if (pathname.startsWith('/api/auth/') && pathname !== '/api/auth/me') {
+        const result=await this.remote(url,method,headers,body,true);
+        if (['/api/auth/setup-password','/api/auth/change-password'].includes(pathname) && result.status >= 200 && result.status < 300 && this.service.owner && typeof data?.newPassword === 'string') {
+          let verified;try {verified=JSON.parse(result.body.toString()).success === true;} catch {}
+          if (verified) this.service.updatePassword(data.newPassword);
+        }
+        return result;
+      }
       this.service.account();
       if (pathname === '/api/auth/me') return response(this.service.account().user);
       if (headers['x-impersonate'] && !['GET','HEAD'].includes(method)) return response('Impersonation sessions are read-only', 403);

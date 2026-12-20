@@ -60,8 +60,8 @@ app.whenReady().then(async () => {
   const js = source => win.webContents.executeJavaScript(source);
   const wait = async (check,message) => {for(let i=0;i<200;i++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}throw new Error(message);};
   await win.loadURL(gateway.startUrl);
-  await wait(()=>js("!!document.querySelector('[data-desktop-pin]')"),'Existing login did not hydrate');
-  await js(`const set=(element,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(element,value);element.dispatchEvent(new Event('input',{bubbles:true}));};set(document.querySelector('input[type="email"]'),'interface@example.invalid');set(document.querySelector('input[autocomplete="current-password"]')||document.querySelector('input[type="password"]'),'synthetic-password');set(document.querySelector('[data-desktop-pin]'),'123456');`);
+  await wait(()=>js("!!document.querySelector('[data-desktop-login]')"),'Existing login did not hydrate');
+  await js(`const set=(element,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(element,value);element.dispatchEvent(new Event('input',{bubbles:true}));};set(document.querySelector('input[type="email"]'),'interface@example.invalid');set(document.querySelector('input[autocomplete="current-password"]')||document.querySelector('input[type="password"]'),'synthetic-password');`);
   await js(`document.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));`);
   await wait(()=>js("location.pathname==='/dashboard' && !!document.querySelector('[data-desktop-sync]')"),'Existing dashboard did not load after login');
   const modules = await js(`Array.from(document.querySelectorAll('a[href]')).map(a=>a.getAttribute('href'))`);
@@ -81,12 +81,16 @@ app.whenReady().then(async () => {
   await wait(()=>js(`document.body.innerText.includes('Confirm Clock Out')`),'Original clock-out confirmation missing');
   await js(`Array.from(document.querySelectorAll('button.btn-danger')).filter(b=>b.textContent.trim()==='Clock Out').at(-1).click()`);
   await wait(()=>!service.activeDay()&&store.pending(service.owner).some(row=>row.kind==='attendance'),'Original Clock Out did not queue the local day');
+  service.lock();await win.loadURL(gateway.origin+'/login');
+  await wait(()=>js("!!document.querySelector('[data-saved-password]')"),'Saved account selector did not load');
+  await js(`const saved=document.querySelector('[data-saved-password]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(saved,'synthetic-password');saved.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-saved-accounts] form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));`);
+  await wait(()=>js("location.pathname==='/dashboard'&&!!document.querySelector('[data-desktop-sync]')"),'Saved password did not unlock the existing desktop interface offline');
   offline=false;
   await js(`Array.from(document.querySelectorAll('[data-desktop-sync] button')).find(b=>b.textContent.trim()==='Sync Now').click()`);
   await wait(()=>store.pending(service.owner).length===0&&!!store.get(service.owner,'lastSync'),'Original Sync Now did not upload the queued day');
   await win.loadURL(gateway.origin+'/payroll');
   await wait(()=>js(`document.body.innerText.includes('Payroll')&&!!document.querySelector('[data-desktop-sync]')`),'Original payroll module did not load inside the EXE');
-  const result={passed:true,source:'existing HRMS Next.js interface',originalLogin:true,originalSidebar:true,originalDashboard:true,originalAttendance:true,originalPayroll:true,offlineWorksheet:true,offlineClockOut:true,syncNow:true,receipts:receipts.size};
+  const result={passed:true,source:'existing HRMS Next.js interface',originalLogin:true,originalSidebar:true,originalDashboard:true,originalAttendance:true,originalPayroll:true,offlineWorksheet:true,offlineClockOut:true,savedPasswordUnlock:true,noSeparatePin:true,syncNow:true,receipts:receipts.size};
   fs.writeFileSync(path.resolve('desktop-release/current-interface-test.json'),JSON.stringify(result));console.log(JSON.stringify(result));
   win.destroy();app.quit();
 }).catch(async error=>{console.error(error);if(testWindow&&!testWindow.isDestroyed())console.error(await testWindow.webContents.executeJavaScript("JSON.stringify({path:location.pathname,text:document.body.innerText.slice(0,1400)})"));app.exit(1);});

@@ -70,11 +70,11 @@ else {
     if (smoke) {
       let result;
       for (let attempt = 0; attempt < 100; attempt++) {
-        result = await window.webContents.executeJavaScript(`({title:document.title, originalLogin:document.body.innerText.includes('Enterprise Human Resource Management')&&!!document.querySelector('input[type="email"]'), pin:!!document.querySelector('[data-desktop-pin]'), bridge:typeof window.hrms?.invoke, local:location.hostname==='127.0.0.1'})`);
-        if (result.originalLogin && result.pin) break;
+        result = await window.webContents.executeJavaScript(`({title:document.title, originalLogin:document.body.innerText.includes('Enterprise Human Resource Management')&&!!document.querySelector('input[type="email"]'), localLogin:!!document.querySelector('[data-desktop-login]'), noPin:!document.querySelector('[data-desktop-pin]'), bridge:typeof window.hrms?.invoke, local:location.hostname==='127.0.0.1'})`);
+        if (result.originalLogin && result.localLogin) break;
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      if (!result.originalLogin || !result.pin || !result.local) throw new Error('The existing HRMS login did not load correctly.');
+      if (!result.originalLogin || !result.localLogin || !result.noPin || !result.local) throw new Error('The existing HRMS login did not load correctly.');
       fs.writeFileSync(path.join(app.getPath('temp'), 'hrms-current-interface-smoke.json'), JSON.stringify(result));
       console.log('Existing HRMS interface startup passed:', JSON.stringify(result)); app.quit();
     }

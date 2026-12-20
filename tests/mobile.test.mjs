@@ -53,13 +53,14 @@ function fixture() {
     const json=JSON.parse(response.body.toString());assert.ok(response.status >= 200 && response.status < 300,JSON.stringify(json));return json.data;
   };
   return {create,send,native,calls,receipts,user,snapshot,decode,get ciphertext(){return ciphertext;},time:value=>{now=new Date(value);},offline:value=>{offline=value;},failSave:value=>{failSave=value;},loseAck:()=>{loseAck=true;},
-    login:runtime=>send(runtime,'/api/auth/login',{email:user.email,password:'test-only-password',desktopPin:'123456',desktopServer:'https://hrms-2-0-gamma.vercel.app'})};
+    login:runtime=>send(runtime,'/api/auth/login',{email:user.email,password:'test-only-password',desktopServer:'https://hrms-2-0-gamma.vercel.app'})};
 }
 
 test('Android SQLite survives restart, stores clock-out offline, and syncs to the new backend once',async t=>{
   const f=fixture();let app=await f.create();await f.login(app);
   const owner=app.service.owner, account=app.store.get(owner,'account');
-  assert.equal(account.pin,scryptSync('123456',account.salt,32).toString('hex'),'PIN format interoperates with the existing engine');
+  assert.equal(account.credential.hash,scryptSync('test-only-password',account.credential.salt,32).toString('hex'),'Password verifier interoperates with the existing engine');
+  assert.equal(account.pin,undefined);
   const before=f.calls.length;
   f.offline(true);await f.send(app,'/api/attendance/clock',{action:'in',clientTime:'2026-12-19T04:30:00Z'});
   app.service.saveDay({...app.service.activeDay(),workProgress:[{type:'task',taskDetails:'Existing mobile worksheet task',startTime:'10:00',endTime:'18:00',status:'completed'}]});await app.flush();
@@ -68,7 +69,7 @@ test('Android SQLite survives restart, stores clock-out offline, and syncs to th
   const pending=app.store.pending(owner);assert.equal(pending.length,1);const id=pending[0].id;
   assert.ok(!app.service.activeDay());assert.ok(!f.ciphertext.includes(Buffer.from('Existing mobile worksheet task')));
   app.store.close();app=await f.create();t.after(()=>app.store.close());
-  await f.send(app,'/api/auth/login',{desktopOffline:true,desktopPin:'123456'});
+  await f.send(app,'/api/auth/login',{desktopSaved:true,desktopAccount:owner,password:'test-only-password',desktopOffline:true});
   assert.equal(app.store.pending(owner)[0].id,id);
   assert.equal(app.store.get(owner,'day:2026-12-19').workProgress[0].taskDetails,'Existing mobile worksheet task');
   f.offline(false);f.loseAck();await app.invoke('sync');assert.equal(app.store.pending(owner).length,1);

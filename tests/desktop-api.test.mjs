@@ -37,7 +37,8 @@ test('desktop API uses the actual attendance rules and atomic MongoDB receipts',
   const shift = await api.Shift.create({ name: 'Desktop integration shift', startTime: '10:00', endTime: '18:00', lateThreshold: 15, earlyLoginWindow: 120, breaks: [{ name: 'Lunch', type: 'lunch', maxDuration: 60, maxCount: 1 }] });
   const user = await api.User.create({ name: 'Desktop Test', email: 'desktop@example.invalid', password: 'test-password-only', status: 'active', role: 'employee', joinDate: '2020-01-01', shiftId: shift._id, shift: shift.name, isFirstLogin: false });
   const token = api.signToken({ id: String(user._id), role: user.role });
-  const date = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  let date = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  while ([0,6].includes(new Date(date+'T12:00:00Z').getUTCDay())) date=new Date(Date.parse(date+'T12:00:00Z')-86400000).toISOString().slice(0,10);
   const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
   const operation = () => ({ id: randomUUID(), kind: 'attendance', payload: {
     date, clockInAt: date + 'T04:30:00.000Z', clockOutAt: date + 'T12:30:00.000Z', reason: '', baseUpdatedAt: null,
@@ -51,6 +52,16 @@ test('desktop API uses the actual attendance rules and atomic MongoDB receipts',
     assert.equal((await api.snapshot(new Request('https://hrms.example.invalid/api/desktop/snapshot'))).status, 401);
   });
   const good = operation();
+  await t.test('non-working day sync does not dereference missing leave and retains approval', async () => {
+    let sunday=date;
+    while (new Date(sunday+'T12:00:00Z').getUTCDay() !== 0) sunday=new Date(Date.parse(sunday+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+    const op=operation();op.payload.date=sunday;op.payload.clockInAt=sunday+'T04:30:00.000Z';op.payload.clockOutAt=sunday+'T12:30:00.000Z';
+    const response=await send(op);assert.equal(response.status,200,JSON.stringify(await response.json()));
+    const row=await api.Attendance.findOne({userId:user._id,date:sunday}).lean();
+    assert.equal(row.nonWorkingDayType,'weekly_off');assert.equal(row.leaveOverride.status,'pending');
+    // Isolate this scenario from the existing receipt-count assertions below.
+    await api.Attendance.deleteOne({_id:row._id});await api.Receipt.deleteOne({operationId:op.id});
+  });
   await t.test('a closed offline day is calculated centrally and committed with one receipt', async () => {
     const response = await send(good); const json = await response.json();
     assert.equal(response.status, 200, JSON.stringify(json));

@@ -24,7 +24,7 @@ class DesktopService {
   }
   async request(path, method = 'GET', body) {
     const result = await this.transport(this.server + path, { method, body });
-    if (result.status === 401) {
+    if (result.status === 401 && (!path.startsWith('/api/auth/') || path === '/api/auth/me')) {
       const refresh = await this.transport(this.server + '/api/auth/refresh', { method: 'POST', body: {} });
       if (refresh.status >= 200 && refresh.status < 300) return this.check(await this.transport(this.server + path, { method, body }));
     }
@@ -46,17 +46,23 @@ class DesktopService {
   }
   getSnapshot() { return this.store.get(this.owner, 'snapshot', {}); }
   wall(instant = this.clock().toISOString()) { return parts(instant, this.getSnapshot().settings?.timezone || 'Asia/Kolkata'); }
-  async login({ email, password, pin, server }) {
+  async login({ email, password, pin, server, expectedOwner, migrationOwner }) {
     if (this.owner) throw new Error('Lock the current account before signing in again.');
-    if (!/^\d{6,12}$/.test(pin || '')) throw new Error('Choose an app PIN of 6–12 digits for offline access.');
+    const legacyPin = pin !== undefined;
+    if (legacyPin && !/^\d{6,12}$/.test(pin || '')) throw new Error('Choose an app PIN of 6–12 digits for offline access.');
+    if (!legacyPin && (typeof password !== 'string' || !password.length || password.length > 1024)) throw new Error('Enter your HRMS password.');
     this.server = normalizeServer(server || this.server);
-    await this.resetSession();
+    if (!expectedOwner || this.store.get('device','remoteAccount') !== expectedOwner) {
+      await this.resetSession();
+      this.store.put('device','remoteAccount',null);
+    }
     const data = await this.request('/api/auth/login', 'POST', { email, password, clientTime: this.clock().toISOString() });
     if (!data.user?._id && !data.user?.id) throw new Error('Login did not return an employee account.');
     this.lastLogin = data;
     const userId = String(data.user._id || data.user.id);
     const owner = createHash('sha256').update(this.server + '|' + userId).digest('hex');
-    const previousOwner = this.store.get('device', 'lastAccount');
+    if (expectedOwner && owner !== expectedOwner) throw Object.assign(new Error('The server returned a different account. Sign in again.'),{status:403});
+    const previousOwner = migrationOwner || this.store.get('device', 'lastAccount');
     const previousAccount = previousOwner && this.store.get(previousOwner, 'account');
     const targetAccount = this.store.get(owner, 'account');
     if (targetAccount?.migratedTo) throw new Error(`This account moved to ${targetAccount.migratedTo}. Use that server address.`);
@@ -73,20 +79,84 @@ class DesktopService {
           this.store.migrateProfile(previousOwner, owner);
           this.store.put(previousOwner, 'account', { ...previousAccount, migratedTo: this.server });
         }
-        this.store.put(owner, 'account', { user: { ...snapshot.user, portalAccess: data.user.portalAccess || 'hrms', visibleDepartments: data.user.visibleDepartments || [] }, server: this.server, email: data.user.email || email, salt, pin: pinHash(pin, salt).toString('hex'), validUntil: new Date(this.clock().getTime() + 7 * 86400000).toISOString() });
+        this.store.put(owner, 'account', { user: { ...snapshot.user, portalAccess: data.user.portalAccess || 'hrms', visibleDepartments: data.user.visibleDepartments || [] }, server: this.server, email: data.user.email || email,
+          ...(legacyPin ? {salt,pin:pinHash(pin,salt).toString('hex')} : {credential:{type:'password',salt,hash:pinHash(password,salt).toString('hex')}}),
+          needsPasswordSetup:!!data.isFirstLogin, lastUsed:this.clock().toISOString(), validUntil: new Date(this.clock().getTime() + 7 * 86400000).toISOString() });
         this.store.put(owner, 'snapshot', snapshot);
         this.store.put('device', 'lastAccount', owner);
         this.store.put('device', 'server', this.server);
+        this.store.put('device', 'remoteAccount', owner);
+        this.store.put(owner,'unlock-guard',{attempts:0,nextAt:0});
       });
       if (this.store.pending(owner).some(row => row.kind !== 'attendance')) await this.sync({ requestsOnly: true });
       return this.state();
     } catch (e) { this.owner = null; throw e; }
   }
+  savedAccounts() {
+    const last = this.store.get('device','lastAccount');
+    return this.store.accounts().filter(({account}) => !account.migratedTo).map(({owner,account}) => ({
+      id:owner, name:account.user?.name || account.email, email:account.email || account.user?.email || '', server:account.server,
+      requiresOnline:account.credential?.type !== 'password' || !!account.needsPasswordSetup || !!account.offlineBlocked || Date.parse(account.validUntil) < this.clock().getTime(),
+      lastUsed:account.lastUsed || '', selected:owner === last,
+    })).sort((a,b) => Number(b.selected)-Number(a.selected) || b.lastUsed.localeCompare(a.lastUsed));
+  }
+  passwordMatches(account,password) {
+    if (typeof password !== 'string' || !password.length || password.length > 1024 || account?.credential?.type !== 'password') return false;
+    return timingSafeEqual(pinHash(password,account.credential.salt),Buffer.from(account.credential.hash,'hex'));
+  }
+  unlockFailure(owner) {
+    const guard=this.store.get(owner,'unlock-guard',{attempts:0,nextAt:0}); guard.attempts++;
+    if (guard.attempts >= 5) {guard.nextAt=this.clock().getTime()+60000;guard.attempts=0;}
+    this.store.put(owner,'unlock-guard',guard);
+  }
+  async loginSaved({ accountId, password, offline = false }) {
+    if (this.owner) throw new Error('Sign out before choosing another saved account.');
+    const account=typeof accountId === 'string' && this.store.get(accountId,'account');
+    if (!account || account.migratedTo) throw new Error('Choose an available saved account.');
+    const guard=this.store.get(accountId,'unlock-guard',{attempts:0,nextAt:0});
+    if (guard.nextAt > this.clock().getTime()) throw new Error('Too many password attempts. Wait one minute.');
+    if (typeof password !== 'string' || !password.length || password.length > 1024) throw new Error('Enter your HRMS password.');
+    if (!offline) {
+      const server=PREVIOUS_SERVERS.includes(account.server) ? DEFAULT_SERVER : account.server;
+      const expectedOwner=createHash('sha256').update(server+'|'+String(account.user._id || account.user.id)).digest('hex');
+      try { return await this.login({email:account.email || account.user.email,password,server,expectedOwner,migrationOwner:accountId}); }
+      catch (error) {
+        if (error.status && error.status !== 402 && error.status < 500) {
+          if (error.status === 401) this.unlockFailure(accountId);
+          if ([403,423].includes(error.status) || error.status === 401 && this.passwordMatches(account,password)) {
+            account.offlineBlocked=true;this.store.put(accountId,'account',account);
+          }
+          throw error;
+        }
+      }
+    }
+    if (account.credential?.type !== 'password') throw new Error('Connect once and sign in with your HRMS password to upgrade this saved account. No PIN is needed.');
+    if (account.needsPasswordSetup || account.offlineBlocked) throw new Error('Connect and sign in online before using this saved account.');
+    if (!Number.isFinite(Date.parse(account.validUntil)) || Date.parse(account.validUntil) < this.clock().getTime()) throw new Error('Connect and sign in again to renew offline access.');
+    if (!this.passwordMatches(account,password)) { this.unlockFailure(accountId); throw new Error('Incorrect HRMS password for this saved account.'); }
+    // Native cookies belong to one online account. Never allow another saved
+    // profile's cookies to be reused when switching users offline.
+    if (this.store.get('device','remoteAccount') !== accountId) { await this.resetSession(); this.store.put('device','remoteAccount',null); }
+    this.owner=accountId; this.server=normalizeServer(account.server); this.lastError='';
+    account.lastUsed=this.clock().toISOString();
+    this.store.transaction(()=>{
+      this.store.put(accountId,'account',account);this.store.put(accountId,'unlock-guard',{attempts:0,nextAt:0});
+      this.store.put('device','lastAccount',accountId);this.store.put('device','server',this.server);
+    });
+    this.lastLogin={user:account.user,desktopOffline:true};
+    return this.state();
+  }
+  updatePassword(password) {
+    const account=this.account(),salt=randomBytes(16).toString('hex');
+    account.credential={type:'password',salt,hash:pinHash(password,salt).toString('hex')};
+    delete account.pin;delete account.salt;account.needsPasswordSetup=false;account.offlineBlocked=false;
+    this.store.put(this.owner,'account',account);
+  }
   unlock({ pin }) {
     if (this.clock().getTime() < this.unlockAfter) throw new Error('Too many PIN attempts. Wait one minute.');
     const owner = this.store.get('device', 'lastAccount');
     const account = owner && this.store.get(owner, 'account');
-    if (!account || !/^\d{6,12}$/.test(pin || '') || !timingSafeEqual(pinHash(pin, account.salt), Buffer.from(account.pin, 'hex'))) {
+    if (!account?.pin || !account?.salt || !/^\d{6,12}$/.test(pin || '') || !timingSafeEqual(pinHash(pin, account.salt), Buffer.from(account.pin, 'hex'))) {
       this.unlockAttempts++;
       if (this.unlockAttempts >= 5) { this.unlockAfter = this.clock().getTime() + 60000; this.unlockAttempts = 0; }
       throw new Error('Incorrect app PIN.');
@@ -98,7 +168,7 @@ class DesktopService {
   state() {
     if (!this.owner) {
       const last = this.store.get('device', 'lastAccount');
-      return { locked: true, server: this.server, hasAccount: !!last };
+      return { locked: true, server: this.server, hasAccount: !!last, accounts:this.savedAccounts(), lastError:this.lastError };
     }
     const account = this.account(); const snapshot = this.getSnapshot();
     const days = this.store.list(this.owner, 'day:').map(row => row.value);

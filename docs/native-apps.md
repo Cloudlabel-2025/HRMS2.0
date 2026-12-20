@@ -7,11 +7,17 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.2.0.exe`.
-- Signed Android APK: `mobile-release/HRMS-Android-1.2.0.apk`.
-- Sign in once online with the existing HRMS email/password and choose a
-  six-to-twelve digit app PIN. After restarting, the PIN unlocks the downloaded
-  account offline. Offline access renews after a successful online sign-in/sync.
+- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.3.0.exe`.
+- Signed Android APK: `mobile-release/HRMS-Android-1.3.0.apk`.
+- Sign in once online with the existing HRMS email/password. After restarting,
+  choose your saved account and enter the same HRMS password. No separate PIN
+  is needed. **Add another account** opens the first online sign-in for another user.
+- Saved sign-in checks with the server when reachable. Network failures allow
+  local password verification during the seven-day offline access window.
+  A server denial is never bypassed with the offline cache. Offline access
+  renews after a successful online sign-in/sync.
+- Version 1.2 PIN profiles require one online sign-in with the HRMS password
+  to upgrade their saved credential. Existing local work remains intact.
 - Windows upgrades retain local data. Sign in online at the new server address
   to carry an old server profile's pending work into the new backend. Existing
   operation IDs are preserved. A backend must recognize its previous address
@@ -71,9 +77,11 @@ local routing adapter for Next's client navigation APIs.
 
 Hidden-window interface tests exercise the original login, dashboard, attendance
 worksheet, offline clock-out, Sync Now and payroll screens. Android tests also
-exercise a full interface restart and offline PIN unlock. SQLite tests cover
+exercise a full interface restart and saved-account password unlock. SQLite tests cover
 durability failures, immediate requests, new-server routing and duplicate
 receipt recovery. Native encryption tests verify corruption/wrong-key rejection.
+Saved-account tests check user isolation, password changes, server denials,
+persisted attempt limits, and upgrades from PIN-based or older-server profiles.
 
 These tests use synthetic employee data. Live backend health is checked
 separately; they do not create attendance or payroll records in production.

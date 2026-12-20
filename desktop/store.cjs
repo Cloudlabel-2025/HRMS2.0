@@ -20,6 +20,9 @@ class LocalStore {
   list(owner, prefix) {
     return this.db.prepare('SELECT key,value FROM records WHERE owner=? AND substr(key,1,?)=? ORDER BY key DESC').all(owner, prefix.length, prefix).map(row => ({ key: row.key, value: this.codec.decode(row.value) }));
   }
+  accounts() {
+    return this.db.prepare("SELECT owner,value FROM records WHERE key='account'").all().map(row => ({ owner:row.owner, account:this.codec.decode(row.value) }));
+  }
   removePrefix(owner, prefix) { this.db.prepare('DELETE FROM records WHERE owner=? AND substr(key,1,?)=?').run(owner, prefix.length, prefix); }
   migrateProfile(from, to) {
     // Called within the login transaction after authenticating the same user
