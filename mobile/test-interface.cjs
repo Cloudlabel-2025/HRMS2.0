@@ -43,7 +43,7 @@ app.whenReady().then(async()=>{
     const type={'.js':'text/javascript','.css':'text/css','.wasm':'application/wasm','.html':'text/html','.woff2':'font/woff2','.woff':'font/woff','.png':'image/png','.svg':'image/svg+xml'}[path.extname(file)]||'application/octet-stream';
     response.setHeader('content-type',type);fs.createReadStream(file).pipe(response);
   });await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  win=new BrowserWindow({width:430,height:932,show:false,webPreferences:{preload:path.join(__dirname,'test-preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}});
+  win=new BrowserWindow({width:430,height:932,show:false,webPreferences:{preload:path.join(__dirname,'test-preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,offscreen:true}});
   win.webContents.on('console-message',(_event,details)=>{if(details.level==='error')console.error(details.message);});
   const js=code=>win.webContents.executeJavaScript(code);
   const wait=async(check,message)=>{for(let i=0;i<200;i++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}throw new Error(message);};
@@ -74,6 +74,8 @@ app.whenReady().then(async()=>{
   await wait(()=>js(`window.hrmsTestRuntime.store.pending(window.hrmsTestRuntime.service.owner).length===0&&!!window.hrmsTestRuntime.store.get(window.hrmsTestRuntime.service.owner,'lastSync')`),'Mobile Sync Now failed');
   await js("window.hrms.navigate('/payroll')");await wait(()=>js("document.body.innerText.includes('Payroll')&&!!document.querySelector('[data-desktop-sync]')"),'Original mobile payroll missing');
   const result={passed:true,originalInterface:true,localSQLite:true,offlineWorksheet:true,offlineClockOut:true,savedAccountPasswordUnlock:true,noSeparatePin:true,syncNow:true,receipts:receipts.size};
+  await require('../scripts/sync-dialog-ui-check.cjs')({win,js,wait,screenshot:path.resolve('mobile-release/sync-dialog-preview.png')});
+  result.syncDialogLayout=true;
   fs.writeFileSync(path.resolve('mobile-release/current-interface-test.json'),JSON.stringify(result));console.log(JSON.stringify(result));win.destroy();server.close();app.quit();
 }).catch(async error=>{console.error(error);if(win&&!win.isDestroyed())console.error(await win.webContents.executeJavaScript('JSON.stringify({path:location.pathname,text:document.body.innerText.slice(0,1200)})'));if(server)server.close();app.exit(1);});
 app.on('window-all-closed',()=>app.quit());

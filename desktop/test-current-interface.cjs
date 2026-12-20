@@ -91,6 +91,8 @@ app.whenReady().then(async () => {
   await win.loadURL(gateway.origin+'/payroll');
   await wait(()=>js(`document.body.innerText.includes('Payroll')&&!!document.querySelector('[data-desktop-sync]')`),'Original payroll module did not load inside the EXE');
   const result={passed:true,source:'existing HRMS Next.js interface',originalLogin:true,originalSidebar:true,originalDashboard:true,originalAttendance:true,originalPayroll:true,offlineWorksheet:true,offlineClockOut:true,savedPasswordUnlock:true,noSeparatePin:true,syncNow:true,receipts:receipts.size};
+  await require('../scripts/sync-dialog-ui-check.cjs')({win,js,wait,screenshot:path.resolve('desktop-release/sync-dialog-preview.png')});
+  result.syncDialogLayout=true;
   fs.writeFileSync(path.resolve('desktop-release/current-interface-test.json'),JSON.stringify(result));console.log(JSON.stringify(result));
   win.destroy();app.quit();
 }).catch(async error=>{console.error(error);if(testWindow&&!testWindow.isDestroyed())console.error(await testWindow.webContents.executeJavaScript("JSON.stringify({path:location.pathname,text:document.body.innerText.slice(0,1400)})"));app.exit(1);});

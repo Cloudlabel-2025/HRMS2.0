@@ -215,6 +215,27 @@ body {
 }
 .avatar:hover { transform: scale(1.05); border-color: rgba(59,130,246,0.3); }
 
+/* The native sync dialog is portaled to body, outside the blurred topbar. */
+.hrms-sync-overlay {
+  position: fixed; inset: 0; z-index: 10010;
+  display: flex; align-items: center; justify-content: center;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: rgba(0, 0, 0, .45); overflow: hidden;
+}
+.hrms-sync-dialog {
+  display: flex; flex-direction: column; min-height: 0;
+  width: 560px; max-width: 100%; max-height: 100%;
+  background: #fff; border-radius: 14px; overflow: hidden;
+  box-shadow: 0 20px 60px rgba(15,23,42,.2);
+  color: #334155; text-align: left; white-space: normal;
+}
+.hrms-sync-header, .hrms-sync-footer { display: flex; align-items: center; gap: 12px; padding: 16px 20px; flex-shrink: 0; }
+.hrms-sync-header { justify-content: space-between; border-bottom: 1px solid #eef2f7; }
+.hrms-sync-header h5 { min-width: 0; font-size: 18px; }
+.hrms-sync-header .btn-close { flex-shrink: 0; }
+.hrms-sync-body { padding: 20px; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; overscroll-behavior: contain; }
+.hrms-sync-footer { justify-content: flex-end; flex-wrap: wrap; border-top: 1px solid #eef2f7; background: #f8fafc; }
+
 /* Main Content */
 .main-content {
   margin-left: var(--sidebar-width);

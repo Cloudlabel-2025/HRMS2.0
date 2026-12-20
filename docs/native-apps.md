@@ -7,8 +7,8 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.3.0.exe`.
-- Signed Android APK: `mobile-release/HRMS-Android-1.3.0.apk`.
+- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.3.1.exe`.
+- Signed Android APK: `mobile-release/HRMS-Android-1.3.1.apk`.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN
   is needed. **Add another account** opens the first online sign-in for another user.

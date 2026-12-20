@@ -1,11 +1,37 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 export default function DesktopSyncControl() {
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState(false);
   const [message, setMessage] = useState('');
+  const dialog = useRef(null);
+  const showDetails = details && status && !status.locked;
+  useEffect(() => {
+    if (!showDetails) return;
+    const previousFocus = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    dialog.current?.querySelector('[aria-label="Close"]')?.focus();
+    const onKeyDown = event => {
+      if (event.key === 'Escape') { event.preventDefault(); setDetails(false); }
+      if (event.key !== 'Tab') return;
+      const buttons = [...(dialog.current?.querySelectorAll('button:not(:disabled)') || [])];
+      const first = buttons[0], last = buttons.at(-1);
+      if (!first) { event.preventDefault(); dialog.current?.focus(); return; }
+      if (!dialog.current.contains(document.activeElement) || event.shiftKey && document.activeElement === first) {
+        event.preventDefault(); (event.shiftKey ? last : first).focus();
+      } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', onKeyDown, true);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [showDetails]);
   useEffect(() => {
     if (!window.hrms) return;
     const update = () => window.hrms.invoke('status').then(setStatus).catch(() => {});
@@ -36,15 +62,17 @@ export default function DesktopSyncControl() {
       <button className="btn btn-sm btn-outline-secondary" onClick={() => setDetails(true)} title="Local storage and synchronization status">{status.pending || status.dirtyDays ? `${status.pending || status.dirtyDays} pending` : 'Saved locally'}</button>
       <button className="btn btn-sm btn-primary" onClick={sync} disabled={busy}>{busy ? 'Syncing…' : 'Sync Now'}</button>
     </div>
-    {details && <div className="modal show d-block" role="dialog" aria-modal="true" aria-label="Desktop sync status" style={{ background: 'rgba(0,0,0,.45)', zIndex: 10010 }}><div className="modal-dialog modal-dialog-centered"><div className="modal-content">
-      <div className="modal-header"><h5 className="modal-title">Local storage & sync</h5><button className="btn-close" aria-label="Close" onClick={() => setDetails(false)} /></div>
-      <div className="modal-body"><p>Attendance and work save on this device. Clock-out or Sync Now uploads them. Leave and permission requests try immediately.</p>
+    {showDetails && createPortal(<div className="hrms-sync-overlay" data-sync-overlay onClick={event => { if (event.target === event.currentTarget) setDetails(false); }}>
+      <section ref={dialog} className="hrms-sync-dialog" role="dialog" aria-modal="true" aria-labelledby="hrms-sync-title" tabIndex={-1}>
+      <div className="hrms-sync-header"><h5 id="hrms-sync-title" className="m-0">Local storage & sync</h5><button type="button" className="btn-close" aria-label="Close" onClick={() => setDetails(false)} /></div>
+      <div className="hrms-sync-body"><p>Attendance and work save on this device. Clock-out or Sync Now uploads them. Leave and permission requests try immediately.</p>
         <p className="text-muted">Other HRMS features use their existing online workflows. Previously downloaded views remain available locally.</p>
         <p>Queued uploads: <strong>{status.pending}</strong> · Days with local changes: <strong>{status.dirtyDays}</strong></p>
         <p>Last sync: {status.lastSync ? new Date(status.lastSync).toLocaleString() : 'Not yet synchronized'}</p>
         {(message || status.lastError) && <div className="alert alert-warning">{message || status.lastError}</div>}
         {status.conflicts?.map(row => <div className="alert alert-warning" key={row.id}>{row.kind}: {row.error}</div>)}
-      </div><div className="modal-footer"><button className="btn btn-outline-secondary" onClick={() => window.hrms.exportBackup()}>Export local backup</button><button className="btn btn-primary" onClick={sync} disabled={busy}>Sync Now</button></div>
-    </div></div></div>}
+      </div><div className="hrms-sync-footer"><button type="button" className="btn btn-outline-secondary" onClick={() => window.hrms.exportBackup()}>Export local backup</button><button type="button" className="btn btn-primary" onClick={sync} disabled={busy}>Sync Now</button></div>
+      </section>
+    </div>, document.body)}
   </>;
 }
