@@ -1,4 +1,29 @@
-# HRMS Windows and Android apps
+# HRMS Windows app — mobile access retired
+
+Mobile access has been disabled by the administrator. Employees should use
+`desktop-release/HRMS-Desktop-Setup-1.4.0.exe`. The existing Windows installer
+and its data are unchanged.
+
+`mobile-release/HRMS-Android-Disabled-1.4.1.apk` is a retirement update, not an
+employee app. Its Android application is disabled in the manifest; its fallback
+web entry contains no login, database or HRMS interface. Install it over the old
+APK with the same signing key to disable that installation without clearing its
+stored data. There is no remote installation/uninstall capability for unmanaged
+phones. Previously installed APKs can still launch offline until this update is
+installed or the old app is removed.
+
+The backend proxy rejects Android/Dalvik/mobile user agents and Capacitor
+origins with `MOBILE_APP_DISABLED`, while Windows/Electron traffic remains
+permitted. This only takes effect on the live server after deployment. Client
+headers identify the shipped apps; they are not cryptographic device attestation.
+No employee account or Windows session is revoked by this policy.
+
+Preserve any pending mobile work and export a backup before retirement. Removing
+an old APK clears its local app data; installing the signed retirement update
+retains it. The historical implementation notes below document the previous
+mobile interface and the still-supported Windows offline/sync features.
+
+## Previous native interface and sync behavior
 
 Both apps connect to **https://hrms-2-0-gamma.vercel.app** and retain the current
 HRMS screens, navigation, roles and online features. The mobile build imports
@@ -8,7 +33,7 @@ nested admin layouts. It does not load a second interface from a remote website.
 ## Installation
 
 - Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.0.exe`.
-- Signed Android APK: `mobile-release/HRMS-Android-1.4.0.apk`.
+- Android access is retired; do not distribute previous enabled APKs.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN
   is needed. **Add another account** opens the first online sign-in for another user.

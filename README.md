@@ -1,9 +1,10 @@
 # HRMS
 
-The web application runs on Next.js with MongoDB. Windows and Android builds
-use the same HRMS interface, local SQLite storage and attendance synchronization.
+The web application runs on Next.js with MongoDB. The Windows EXE uses the same
+HRMS interface, local SQLite storage and attendance synchronization. Android
+access is retired; employees should use the Windows EXE.
 
-- [Windows and Android installation, storage and sync](docs/native-apps.md)
+- [Windows installation, sync and mobile retirement](docs/native-apps.md)
 - [Vercel resource usage](docs/vercel-resource-usage.md)
 - [Project cleanup and retained files](docs/project-cleanup.md)
 

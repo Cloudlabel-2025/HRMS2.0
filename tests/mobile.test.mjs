@@ -109,9 +109,12 @@ test('Android conflict recovery is durable and exported with the original unsync
   assert.equal(exported.recoveryCopies[0].uploads[0].id,row.id);assert.equal(exported.recoveryCopies[0].localDay.workProgress[0].taskDetails,'Preserve mobile recovery work');
 });
 
-test('Android route manifest includes the original dynamic and administration screens',async()=>{
+test('retired Android distribution has no app routes, runtime, network connection or enabled activity',async()=>{
   const manifest=JSON.parse(await readFile('mobile/dist/mobile-interface.json','utf8'));
-  for(const route of ['/login','/attendance','/dashboard','/payroll','/employees/[id]','/calendar/day/[date]','/core-hr/[profileId]','/admin/dev-admin/shifts','/finance','/invoicing','/inventory'])assert.ok(manifest.routes.some(item=>item.route===route),route);
+  assert.equal(manifest.enabled,false);assert.deepEqual(manifest.routes,[]);
+  assert.match(await readFile('android/app/src/main/AndroidManifest.xml','utf8'),/<application\s[\s\S]*?android:enabled="false"/);
+  const index=await readFile('mobile/dist/index.html','utf8');assert.match(index,/connect-src 'none'/);assert.doesNotMatch(index,/sql-wasm/);
+  const script=await readFile('mobile/dist/assets/app.js','utf8');assert.match(script,/Mobile application disabled/);assert.doesNotMatch(script,/createMobileRuntime|initSqlJs|SQLite|\/api\/auth/);
   assert.equal(manifest.backend,'https://hrms-2-0-gamma.vercel.app');
   assert.equal(JSON.parse(await readFile('capacitor.config.json','utf8')).server.url,undefined,'The app does not load its interface from Vercel');
   await assert.rejects(access('mobile/dist/uploads'),'Uploaded HR documents must not be bundled into every installation');

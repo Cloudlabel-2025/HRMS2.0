@@ -29,6 +29,8 @@ await run(path.join(process.env.SystemRoot || 'C:\\Windows','System32','cmd.exe'
 await mkdir(path.join(root,'mobile-release'),{recursive:true});
 const version=(await readFile(path.join(root,'android/app/build.gradle'),'utf8')).match(/^\s*versionName\s+"([^"]+)"/m)?.[1];
 if (!version) throw new Error('Android versionName is missing.');
-const artifact = path.join(root,`mobile-release/HRMS-Android-${version}.apk`);
+const manifest=await readFile(path.join(root,'android/app/src/main/AndroidManifest.xml'),'utf8');
+if (!/<application\s[\s\S]*?android:enabled="false"/.test(manifest)) throw new Error('Mobile access is retired; refusing to distribute an enabled APK.');
+const artifact = path.join(root,`mobile-release/HRMS-Android-Disabled-${version}.apk`);
 await cp(path.join(root,'android/app/build/outputs/apk/release/app-release.apk'),artifact);
 console.log(`Built ${artifact}`);

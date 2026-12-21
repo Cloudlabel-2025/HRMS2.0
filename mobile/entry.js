@@ -1,12 +1,8 @@
-import './globals.js';
-import { registerPlugin } from '@capacitor/core';
-import { createMobileRuntime } from './runtime.js';
-import { renderApp } from './app.jsx';
-try {
-  const SQL = await window.initSqlJs({ locateFile: file => '/assets/' + file });
-  const native = registerPlugin('HrmsDevice');
-  const runtime = await createMobileRuntime({ native, SQL });
-  renderApp(runtime);
-} catch (error) {
-  document.getElementById('root').textContent = 'HRMS could not open local storage. ' + error.message + ' Your existing saved files have not been cleared.';
-}
+// Defense in depth if the Android activity is ever launched outside its disabled
+// manifest configuration. Do not unlock SQLite, authenticate or render HRMS.
+import './disabled.css';
+const root = document.getElementById('root');
+root.replaceChildren();
+const title = document.createElement('h1');title.textContent = 'Mobile application disabled';
+const message = document.createElement('p');message.textContent = 'Use the HRMS Windows EXE application. Contact your administrator for the installer.';
+root.append(title,message);

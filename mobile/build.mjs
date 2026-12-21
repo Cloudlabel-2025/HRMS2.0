@@ -2,6 +2,11 @@ import { build } from 'esbuild';
 import { readdir, readFile, writeFile, mkdir, cp, rm } from 'node:fs/promises';
 import path from 'node:path';
 const root = process.cwd(), dist = path.join(root, 'mobile/dist');
+if (!process.argv.includes('--library')) {
+  const assets=path.resolve(dist,'assets');
+  if (!assets.startsWith(path.resolve(root,'mobile/dist')+path.sep)) throw new Error('Unsafe mobile assets path');
+  await rm(assets,{recursive:true,force:true});
+}
 await mkdir(path.join(dist, 'assets'), { recursive: true });
 const pages = [];
 async function walk(directory) {
@@ -56,13 +61,11 @@ export async function buildMobile({ entry = 'mobile/entry.js', outdir = 'mobile/
 }
 if (!process.argv.includes('--library')) {
   const result = await buildMobile();
-  await cp('node_modules/sql.js/dist/sql-wasm.js', path.join(dist,'assets/sql-wasm.js'));
-  await cp('node_modules/sql.js/dist/sql-wasm.wasm', path.join(dist,'assets/sql-wasm.wasm'));
   const privateUploads = path.resolve(dist,'uploads');
   if (!privateUploads.startsWith(path.resolve(root,'mobile/dist') + path.sep)) throw new Error('Unsafe generated uploads path');
   await rm(privateUploads,{recursive:true,force:true});
   await cp('public',dist,{ recursive:true, filter:source=>!path.relative(path.resolve('public'),path.resolve(source)).split(path.sep).includes('uploads') });
-  await writeFile(path.join(dist,'index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: blob:; frame-src 'none'; object-src 'none'; base-uri 'self'"><title>HRMS</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/sql-wasm.js"></script><script type="module" src="/assets/app.js"></script></head><body><div id="root"><div style="padding:32px">Opening HRMS local storage…</div></div></body></html>`);
-  await writeFile(path.join(dist,'mobile-interface.json'), JSON.stringify({ source:'existing HRMS components', backend:'https://hrms-2-0-gamma.vercel.app', routes:items.map(({route,source})=>({route,source})), localDatabase:'SQLite WASM, native encrypted atomic persistence', files:Object.keys(result.metafile.outputs).length },null,2));
-  console.log(`Bundled ${items.length} existing HRMS routes for Android; no remote UI or server secrets.`);
+  await writeFile(path.join(dist,'index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'"><title>HRMS mobile disabled</title><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><div id="root">Mobile application disabled. Use the HRMS Windows EXE.</div></body></html>`);
+  await writeFile(path.join(dist,'mobile-interface.json'), JSON.stringify({ source:'mobile application disabled', backend:'https://hrms-2-0-gamma.vercel.app', routes:[], enabled:false, localDatabase:'Existing data retained; never opened by this build', files:Object.keys(result.metafile.outputs).length },null,2));
+  console.log('Built disabled mobile package: no login, SQLite runtime or HRMS screens.');
 }
