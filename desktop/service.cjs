@@ -1,4 +1,4 @@
-const { scryptSync, randomBytes, timingSafeEqual, createHash } = require('node:crypto');
+const { scryptSync, randomBytes, randomUUID, timingSafeEqual, createHash } = require('node:crypto');
 const { DEFAULT_SERVER, PREVIOUS_SERVERS } = require('./backend.cjs');
 
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -23,12 +23,24 @@ class DesktopService {
     this.owner = null; this.syncing = false; this.lastError = ''; this.unlockAttempts = 0; this.unlockAfter = 0;
   }
   async request(path, method = 'GET', body) {
+    if (path === '/api/auth/refresh') return this.refreshSession();
     const result = await this.transport(this.server + path, { method, body });
     if (result.status === 401 && (!path.startsWith('/api/auth/') || path === '/api/auth/me')) {
-      const refresh = await this.transport(this.server + '/api/auth/refresh', { method: 'POST', body: {} });
-      if (refresh.status >= 200 && refresh.status < 300) return this.check(await this.transport(this.server + path, { method, body }));
+      await this.refreshSession();
+      return this.check(await this.transport(this.server + path, { method, body }));
     }
     return this.check(result);
+  }
+  async refreshSession() {
+    const owner=this.owner,server=this.server,key=String(owner)+'|'+server;
+    if (this.refreshing?.key === key) return this.refreshing.promise;
+    const refresh={key};
+    refresh.promise=(async()=>{
+      const result=await this.transport(server+'/api/auth/refresh',{method:'POST',body:{}});
+      if (this.owner !== owner || this.server !== server) throw Object.assign(new Error('The account changed during session renewal.'),{status:401});
+      return this.check(result);
+    })().finally(()=>{if(this.refreshing===refresh)this.refreshing=null;});
+    this.refreshing=refresh;return refresh.promise;
   }
   check(result) {
     if (result.status < 200 || result.status >= 300 || result.json?.success !== true) {
@@ -173,11 +185,50 @@ class DesktopService {
     const account = this.account(); const snapshot = this.getSnapshot();
     const days = this.store.list(this.owner, 'day:').map(row => row.value);
     return { locked: false, user: account.user, snapshot, days,
+      recoveryCopies: this.store.list(this.owner, 'recovery:').map(row => row.value),
       pending: this.store.pending(this.owner).map(row => ({ id: row.id, kind: row.kind, status: row.status, error: row.error, created: row.created, payload: row.operation.payload })),
       syncing: this.syncing, lastError: this.lastError, lastSync: this.store.get(this.owner, 'lastSync'), server: this.server, offlineUntil: account.validUntil };
   }
   saveDay(day) { day.revision = (day.revision || 0) + 1; day.dirty = true; this.store.put(this.owner, 'day:' + day.date, day); }
   activeDay() { return this.store.list(this.owner, 'day:').map(row => row.value).find(day => day.clockInAt && !day.clockOutAt); }
+  async refreshBeforeClockIn() {
+    const account = this.account();
+    try {
+      const snapshot = await this.request('/api/desktop/snapshot');
+      if (String(snapshot.user?._id) !== String(account.user._id || account.user.id)) throw Object.assign(new Error('Sign in to the same employee before clocking in.'), {status:403});
+      this.store.put(this.owner,'snapshot',snapshot);
+    } catch (error) {
+      // Offline attendance remains available, but authoritative access denials
+      // must never be treated as a network outage.
+      if (error.status && error.status !== 402 && error.status < 500) throw error;
+    }
+  }
+  async resolveConflict({ operationId, serverVersion, localRevision } = {}) {
+    const account = this.account(), owner = this.owner;
+    const pending = this.store.pending(owner).find(row => row.id === operationId && row.kind === 'attendance' && row.status === 'blocked');
+    if (!pending) throw new Error('Choose a blocked attendance upload.');
+    const date = pending.meta.date, day = this.store.get(owner,'day:'+date);
+    if (!day || day.revision !== localRevision) throw new Error('Local work changed. Refresh the sync window and review it again.');
+    const snapshot = await this.request('/api/desktop/snapshot');
+    if (this.owner !== owner || String(snapshot.user?._id) !== String(account.user._id || account.user.id)) throw new Error('Sign in to the same employee before resolving this conflict.');
+    const server = snapshot.attendance?.find(row => row.date === date);
+    if (!server?.clockIn || !server.updatedAt) throw new Error('No clocked-in server record is available. Ask an administrator to review this day.');
+    if (new Date(server.updatedAt).toISOString() !== serverVersion) {
+      this.store.put(owner,'snapshot',snapshot);
+      throw new Error('The server record changed. Refresh the sync window and compare the times again.');
+    }
+    // Another edit may finish while the network request is in progress.
+    if (this.store.get(owner,'day:'+date)?.revision !== localRevision) throw new Error('Local work changed. Review it again before resolving.');
+    const id = randomUUID();
+    this.store.transaction(() => {
+      const uploads = this.store.pending(owner).filter(row => row.kind === 'attendance' && row.meta.date === date);
+      this.store.put(owner,'recovery:'+id,{id,date,savedAt:this.clock().toISOString(),reason:'Employee chose the server attendance record',localDay:clone(day),uploads:clone(uploads),serverRecord:clone(server)});
+      for (const row of uploads) this.store.finish(owner,row.id,{resolution:'server_record_adopted',recoveryId:id});
+      this.store.removePrefix(owner,'day:'+date);
+      this.store.put(owner,'snapshot',snapshot);
+    });
+    this.lastError='';return this.state();
+  }
   clockIn({ reason = '', clientTime } = {}) {
     const { user } = this.account();
     if (user.role === 'super_admin') throw new Error('Employer accounts do not track attendance.');

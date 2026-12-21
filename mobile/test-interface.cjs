@@ -59,6 +59,9 @@ app.whenReady().then(async()=>{
   await wait(()=>js(`!!document.querySelector('textarea[placeholder="Enter current task details"]')`),'Original mobile worksheet missing');
   await js(`const field=document.querySelector('textarea[placeholder="Enter current task details"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Original mobile HRMS worksheet saved offline');field.dispatchEvent(new Event('input',{bubbles:true}));`);
   await wait(()=>js(`window.hrmsTestRuntime.service.activeDay().workProgress.some(row=>row.taskDetails==='Original mobile HRMS worksheet saved offline')`),'Mobile worksheet did not save offline');
+  await require('../scripts/click-modal-sync.cjs')({win,js,wait});
+  await wait(()=>js(`!!document.querySelector('[data-sync-overlay] [role="alert"]')&&document.querySelector('[data-sync-overlay] [role="alert"]').textContent.toLowerCase().includes('offline')&&!document.querySelector('.hrms-sync-footer .btn-primary').disabled`),'Mobile modal sync did not report the offline error or reset its button');
+  await js(`document.querySelector('[data-sync-overlay] [aria-label="Close"]').click()`);
   fs.mkdirSync(path.resolve('mobile-release'),{recursive:true});
   win.webContents.invalidate(); await new Promise(resolve=>setTimeout(resolve,300));
   fs.writeFileSync(path.resolve('mobile-release/current-hrms-mobile-preview.png'),(await win.webContents.capturePage()).toPNG());
@@ -70,7 +73,7 @@ app.whenReady().then(async()=>{
   await js(`const field=document.querySelector('[data-saved-password]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'test-password');field.dispatchEvent(new Event('input',{bubbles:true}));`);
   await js(`document.querySelector('[data-saved-accounts] form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`);
   await wait(()=>js("location.pathname==='/dashboard'&&!!document.querySelector('[data-desktop-sync]')"),'Offline mobile saved-password sign-in failed');
-  offline=false;await js(`Array.from(document.querySelectorAll('[data-desktop-sync] button')).find(b=>b.textContent.trim()==='Sync Now').click()`);
+  offline=false;await require('../scripts/click-modal-sync.cjs')({win,js,wait});
   await wait(()=>js(`window.hrmsTestRuntime.store.pending(window.hrmsTestRuntime.service.owner).length===0&&!!window.hrmsTestRuntime.store.get(window.hrmsTestRuntime.service.owner,'lastSync')`),'Mobile Sync Now failed');
   await js("window.hrms.navigate('/payroll')");await wait(()=>js("document.body.innerText.includes('Payroll')&&!!document.querySelector('[data-desktop-sync]')"),'Original mobile payroll missing');
   const result={passed:true,originalInterface:true,localSQLite:true,offlineWorksheet:true,offlineClockOut:true,savedAccountPasswordUnlock:true,noSeparatePin:true,syncNow:true,receipts:receipts.size};

@@ -15,7 +15,13 @@ class InterfaceBridge {
   status() {
     const state = this.service.state();
     return { locked: state.locked, server: state.server, pending: state.pending?.length || 0,
-      dirtyDays: state.days?.filter(day => day.dirty).length || 0, conflicts: state.pending?.filter(row => row.status === 'blocked') || [],
+      dirtyDays: state.days?.filter(day => day.dirty).length || 0,
+      recoveryCount: state.recoveryCopies?.length || 0,
+      conflicts: state.pending?.filter(row => row.status === 'blocked').map(row => {
+        const day=state.days.find(day=>day.date===row.payload.date),server=state.snapshot.attendance?.find(day=>day.date===row.payload.date);
+        return {...row,localRevision:day?.revision,localClockIn:day?.clockInAt?this.service.wall(day.clockInAt).time:null,localClockOut:day?.clockOutAt?this.service.wall(day.clockOutAt).time:null,
+          serverClockIn:server?.clockIn,serverClockOut:server?.clockOut,serverVersion:server?.updatedAt?new Date(server.updatedAt).toISOString():null};
+      }) || [],
       lastSync: state.lastSync || null, lastError: state.lastError || '', hasAccount: state.hasAccount || false, accounts:state.accounts || this.service.savedAccounts() };
   }
   async warm() {
@@ -32,7 +38,7 @@ class InterfaceBridge {
     const fetchRemote = async () => {
       let result = await this.rawTransport(this.service.server + url, { method, headers, body });
       if (result.status === 401 && !url.startsWith('/api/auth/')) {
-        await this.service.request('/api/auth/refresh', 'POST', {});
+        await this.service.refreshSession();
         result = await this.rawTransport(this.service.server + url, { method, headers, body });
       }
       if (result.status === 402) fail('HRMS hosting is paused (402). Restore hosting or configure an active server. Local records are preserved.', 503);
@@ -154,6 +160,7 @@ class InterfaceBridge {
         return response(rows);
       }
       if (own && pathname === '/api/attendance/clock' && method === 'POST') {
+        if (data?.action === 'in' && !this.service.activeDay()) await this.service.refreshBeforeClockIn();
         const centralOpen = this.service.getSnapshot().attendance?.find(row => row.clockIn && !row.clockOut);
         if (!this.service.activeDay() && centralOpen) this.adopt(centralOpen.date);
         const alreadyClockedIn = data?.action === 'in' && !!this.service.activeDay();

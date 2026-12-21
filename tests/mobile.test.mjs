@@ -96,6 +96,19 @@ test('failed durable save cannot report success or upload an attendance operatio
   f.failSave(false);await app.flush();await app.invoke('sync');assert.equal(app.store.pending(app.service.owner).length,0);
 });
 
+test('Android conflict recovery is durable and exported with the original unsynced work',async t=>{
+  const f=fixture();let app=await f.create();await f.login(app);const owner=app.service.owner;
+  app.service.clockIn();app.service.updateWork({taskDetails:'Preserve mobile recovery work'});app.service.queueDays();
+  const row=app.store.pending(owner)[0];app.store.failed(owner,row.id,'Clock-in differs',true);
+  f.snapshot.attendance=[{date:'2026-12-19',clockIn:'10:15',clockOut:'18:00',updatedAt:'2026-12-19T12:31:00Z'}];
+  await app.flush();await app.invoke('resolveConflict',{operationId:row.id,localRevision:app.service.activeDay().revision,serverVersion:'2026-12-19T12:31:00.000Z'});
+  app.store.close();app=await f.create();t.after(()=>app.store.close());
+  await f.send(app,'/api/auth/login',{desktopSaved:true,desktopAccount:owner,password:'test-only-password',desktopOffline:true});
+  assert.equal(app.store.pending(owner).length,0);assert.equal(app.service.state().recoveryCopies[0].localDay.workProgress[0].taskDetails,'Preserve mobile recovery work');
+  let exported;f.native.shareFile=async payload=>{exported=JSON.parse(Buffer.from(payload.data,'base64').toString())};await app.exportBackup();
+  assert.equal(exported.recoveryCopies[0].uploads[0].id,row.id);assert.equal(exported.recoveryCopies[0].localDay.workProgress[0].taskDetails,'Preserve mobile recovery work');
+});
+
 test('Android route manifest includes the original dynamic and administration screens',async()=>{
   const manifest=JSON.parse(await readFile('mobile/dist/mobile-interface.json','utf8'));
   for(const route of ['/login','/attendance','/dashboard','/payroll','/employees/[id]','/calendar/day/[date]','/core-hr/[profileId]','/admin/dev-admin/shifts','/finance','/invoicing','/inventory'])assert.ok(manifest.routes.some(item=>item.route===route),route);

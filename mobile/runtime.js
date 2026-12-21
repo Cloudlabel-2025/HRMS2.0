@@ -46,8 +46,11 @@ export async function createMobileRuntime({ native, SQL, fetcher = window.fetch.
       headers: Object.fromEntries(request.headers), body: Buffer.from(await request.arrayBuffer()) });
     return new Response(reply.body.length ? new Uint8Array(reply.body) : null, { status: reply.status, headers: reply.headers });
   };
-  const invoke = async action => {
+  const invoke = async (action, data) => {
     if (action === 'status' || action === 'state') return bridge.status();
+    if (action === 'resolveConflict') return bridge.mutate(async () => {
+      await service.resolveConflict(data); bridge.invalidate(); await flush(); return bridge.status();
+    });
     if (action === 'sync' || action === 'retryRequests') return bridge.mutate(async () => {
       await service.sync({ requestsOnly: action === 'retryRequests' });
       if (action === 'sync') bridge.invalidate();
@@ -57,7 +60,7 @@ export async function createMobileRuntime({ native, SQL, fetcher = window.fetch.
   };
   const exportBackup = async () => {
     const state = service.state(); if (state.locked) throw new Error('Unlock the app first.');
-    await native.shareFile({ name: 'HRMS-local-backup.json', type: 'application/json', data: Buffer.from(JSON.stringify({ exportedAt: new Date().toISOString(), userId: state.user._id, days: state.days, pending: state.pending })).toString('base64') });
+    await native.shareFile({ name: 'HRMS-local-backup.json', type: 'application/json', data: Buffer.from(JSON.stringify({ exportedAt: new Date().toISOString(), userId: state.user._id, days: state.days, pending: state.pending, recoveryCopies: state.recoveryCopies })).toString('base64') });
   };
   await flush();
   return { store, service, bridge, flush, handle, fetch: fetchLocal, invoke, exportBackup, native };

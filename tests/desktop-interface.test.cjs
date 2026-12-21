@@ -38,6 +38,29 @@ function fixture(t) {
 }
 const json = result => JSON.parse(result.body.toString()).data;
 
+test('native sync and parallel page reads share a single rotating session refresh', async t => {
+  const f=fixture(t);let authenticated=false,refreshes=0;
+  f.service.transport=async url=>{
+    if(url.endsWith('/api/auth/refresh')) {
+      refreshes++;await new Promise(resolve=>setTimeout(resolve,20));
+      if(refreshes>1)return {status:401,json:{success:false,error:'Refresh token replay'}};
+      authenticated=true;return {status:200,json:{success:true,data:{}}};
+    }
+    return authenticated?{status:200,json:{success:true,data:f.snapshot.user}}:{status:401,json:{success:false,error:'Expired'}};
+  };
+  f.bridge.rawTransport=async()=>({status:authenticated?200:401,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify(authenticated?{success:true,data:[]}:{success:false,error:'Expired'}))});
+  await Promise.all([f.service.request('/api/auth/me'),f.bridge.remote('/api/dashboard','GET',{},null,true),f.bridge.remote('/api/tasks','GET',{},null,true)]);
+  assert.equal(refreshes,1,'A rotating refresh token must only be used once');assert.equal(f.service.owner,'employee');
+});
+
+test('a fresh server clock-in is adopted instead of creating a different local clock-in', async t => {
+  const f=fixture(t);
+  f.snapshot.attendance=[{_id:'server-day',date:'2026-12-18',clockIn:'09:45',clockOut:null,updatedAt:'2026-12-18T04:15:00Z',workProgress:[],breaks:[]}];
+  const result=await f.send('/api/attendance/clock','POST',{action:'in',clientTime:'2026-12-18T04:30:00Z'});
+  assert.equal(result.status,200);assert.equal(json(result).alreadyClockedIn,true);
+  assert.equal(f.service.wall(f.service.activeDay().clockInAt).time,'09:45');assert.equal(f.service.activeDay().dirty,false);
+});
+
 test('saved account names are available while an asynchronous sign-out finishes, without credential data', t => {
   const f=fixture(t),accounts=f.bridge.status().accounts;
   assert.equal(accounts.length,1);assert.equal(accounts[0].name,'Existing UI employee');

@@ -2,11 +2,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+async function flushLocalWork() {
+  const waits = [];
+  document.activeElement?.blur();
+  window.dispatchEvent(new CustomEvent('hrms-before-sync', { detail: { waitUntil: promise => waits.push(promise) } }));
+  await Promise.all(waits);
+}
+
 export default function DesktopSyncControl() {
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState(false);
   const [message, setMessage] = useState('');
+  const [confirmedRecovery, setConfirmedRecovery] = useState('');
   const dialog = useRef(null);
   const showDetails = details && status && !status.locked;
   useEffect(() => {
@@ -18,7 +26,7 @@ export default function DesktopSyncControl() {
     const onKeyDown = event => {
       if (event.key === 'Escape') { event.preventDefault(); setDetails(false); }
       if (event.key !== 'Tab') return;
-      const buttons = [...(dialog.current?.querySelectorAll('button:not(:disabled)') || [])];
+      const buttons = [...(dialog.current?.querySelectorAll('button:not(:disabled),input:not(:disabled)') || [])];
       const first = buttons[0], last = buttons.at(-1);
       if (!first) { event.preventDefault(); dialog.current?.focus(); return; }
       if (!dialog.current.contains(document.activeElement) || event.shiftKey && document.activeElement === first) {
@@ -47,15 +55,23 @@ export default function DesktopSyncControl() {
   const sync = async () => {
     setBusy(true); setMessage('');
     try {
-      const waits = [];
-      document.activeElement?.blur();
-      window.dispatchEvent(new CustomEvent('hrms-before-sync', { detail: { waitUntil: promise => waits.push(promise) } }));
-      await Promise.all(waits);
+      await flushLocalWork();
       const result = await window.hrms.invoke('sync'); setStatus(result);
-      if (result.lastError || result.conflicts?.length) { setMessage(result.lastError || 'Some records need review. Your local copy is preserved.'); setDetails(true); }
+      if (result.lastError || result.conflicts?.length) { setMessage(result.conflicts?.length ? `${result.conflicts.length} upload(s) are blocked and need review below. Sync Now cannot overwrite conflicting attendance. Your local work is preserved.` : result.lastError); setDetails(true); }
       else window.location.reload();
     } catch (error) { setMessage(error.message); setDetails(true); }
     finally { setBusy(false); }
+  };
+  const recover = async row => {
+    setBusy(true); setMessage('');
+    try {
+      await flushLocalWork();
+      setStatus(await window.hrms.invoke('resolveConflict',{operationId:row.id,serverVersion:row.serverVersion,localRevision:row.localRevision}));
+      window.location.reload();
+    } catch(error) {
+      setMessage(error.message);
+      try {setStatus(await window.hrms.invoke('status'));} catch {}
+    } finally {setBusy(false);setConfirmedRecovery('');}
   };
   return <>
     <div className="d-flex align-items-center gap-2" data-desktop-sync>
@@ -66,12 +82,23 @@ export default function DesktopSyncControl() {
       <section ref={dialog} className="hrms-sync-dialog" role="dialog" aria-modal="true" aria-labelledby="hrms-sync-title" tabIndex={-1}>
       <div className="hrms-sync-header"><h5 id="hrms-sync-title" className="m-0">Local storage & sync</h5><button type="button" className="btn-close" aria-label="Close" onClick={() => setDetails(false)} /></div>
       <div className="hrms-sync-body"><p>Attendance and work save on this device. Clock-out or Sync Now uploads them. Leave and permission requests try immediately.</p>
+        {busy && <p role="status" aria-live="polite">Saving on this device and checking the server…</p>}
         <p className="text-muted">Other HRMS features use their existing online workflows. Previously downloaded views remain available locally.</p>
         <p>Queued uploads: <strong>{status.pending}</strong> · Days with local changes: <strong>{status.dirtyDays}</strong></p>
         <p>Last sync: {status.lastSync ? new Date(status.lastSync).toLocaleString() : 'Not yet synchronized'}</p>
-        {(message || status.lastError) && <div className="alert alert-warning">{message || status.lastError}</div>}
-        {status.conflicts?.map(row => <div className="alert alert-warning" key={row.id}>{row.kind}: {row.error}</div>)}
-      </div><div className="hrms-sync-footer"><button type="button" className="btn btn-outline-secondary" onClick={() => window.hrms.exportBackup()}>Export local backup</button><button type="button" className="btn btn-primary" onClick={sync} disabled={busy}>Sync Now</button></div>
+        {(message || status.lastError) && <div className="alert alert-warning" role="alert">{message || status.lastError}</div>}
+        {status.recoveryCount>0 && <div className="alert alert-info">{status.recoveryCount} device recovery copy/copies saved. Export local backup to review the original work. Recovery work is not automatically submitted online.</div>}
+        {status.conflicts?.map(row => <div className="alert alert-warning" key={row.id} data-attendance-conflict={row.id}>
+          <strong>{row.kind}{row.payload?.date?` · ${row.payload.date}`:''}</strong><p className="mb-2">{row.error}</p>
+          {row.kind==='attendance' && row.serverClockIn && row.serverVersion && row.localRevision!=null && <>
+            <p className="mb-1">This device: {row.localClockIn || '—'} → {row.localClockOut || 'Still open'}</p>
+            <p>Server: {row.serverClockIn} → {row.serverClockOut || 'Still open'}</p>
+            <p>To change the official times, use Timing requests or ask an administrator. You can continue with the server attendance here and preserve this device's work in a recovery copy for review.</p>
+            <label className="d-flex gap-2 align-items-start mb-3"><input type="checkbox" className="form-check-input flex-shrink-0" checked={confirmedRecovery===row.id} disabled={busy} onChange={event=>setConfirmedRecovery(event.target.checked?row.id:'')}/><span>Use these server times and save my device's work in a recovery copy.</span></label>
+            <button type="button" className="btn btn-outline-primary" disabled={busy || confirmedRecovery!==row.id} onClick={()=>recover(row)}>Use server attendance</button>
+          </>}
+        </div>)}
+      </div><div className="hrms-sync-footer"><button type="button" className="btn btn-outline-secondary" onClick={() => window.hrms.exportBackup()}>Export local backup</button><button type="button" className="btn btn-primary" onClick={sync} disabled={busy}>{busy?'Syncing…':'Sync Now'}</button></div>
       </section>
     </div>, document.body)}
   </>;

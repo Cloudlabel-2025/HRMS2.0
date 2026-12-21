@@ -119,6 +119,45 @@ test('server conflicts preserve the local day and remain visible without repeate
   await f.service.sync(); assert.equal(f.calls.filter(row => row.url.endsWith('/api/desktop/sync')).length, count);
 });
 
+test('two devices can adopt server attendance without losing their different local clock times or work', async t => {
+  const devices=[fixture(t),fixture(t)];
+  for(const [index,f] of devices.entries()) {
+    await f.login();f.time(index?'2026-12-18T04:45:00Z':'2026-12-18T04:30:00Z');f.service.clockIn();
+    f.service.updateWork({taskDetails:'Work on device '+index});f.block();f.time('2026-12-18T12:30:00Z');await f.service.clockOut();
+    f.snapshot.attendance=[{date:'2026-12-18',clockIn:'10:10',clockOut:'18:00',updatedAt:'2026-12-18T12:31:00Z',workProgress:[]}];
+    const day=f.service.state().days[0],row=f.store.pending(f.service.owner)[0];
+    await f.service.resolveConflict({operationId:row.id,localRevision:day.revision,serverVersion:'2026-12-18T12:31:00.000Z'});
+    assert.equal(f.service.state().pending.length,0);assert.equal(f.service.state().days.length,0);
+    const backup=f.service.state().recoveryCopies[0];assert.equal(backup.localDay.clockInAt,index?'2026-12-18T04:45:00.000Z':'2026-12-18T04:30:00.000Z');
+    assert.equal(backup.localDay.workProgress[0].taskDetails,'Work on device '+index);assert.equal(backup.uploads[0].id,row.id);
+    assert.equal(f.snapshot.attendance[0].clockIn,'10:10');
+    const count=f.calls.filter(call=>call.url.endsWith('/api/desktop/sync')).length;await f.service.sync();
+    assert.equal(f.calls.filter(call=>call.url.endsWith('/api/desktop/sync')).length,count,'Recovery must not overwrite or re-upload attendance');
+    f.restart();f.service.unlock({pin:'123456'});assert.equal(f.service.state().recoveryCopies.length,1,'Recovery work survives restart');
+  }
+});
+
+test('conflict recovery rejects stale server/local versions, another account and offline recovery', async t => {
+  const f=fixture(t);await f.login();f.service.clockIn();f.block();await f.service.sync();
+  const owner=f.service.owner,row=f.store.pending(owner)[0],revision=f.service.activeDay().revision;
+  f.snapshot.attendance=[{date:'2026-12-18',clockIn:'10:00',clockOut:null,updatedAt:'2026-12-18T05:00:00Z'}];
+  const options={operationId:row.id,localRevision:revision,serverVersion:'2026-12-18T05:00:00.000Z'};
+  await assert.rejects(f.service.resolveConflict({...options,serverVersion:'2026-12-18T04:00:00.000Z'}),/server record changed/);
+  await assert.rejects(f.service.resolveConflict({...options,localRevision:revision-1}),/Local work changed/);
+  f.offline(true);await assert.rejects(f.service.resolveConflict(options),/Network/);f.offline(false);
+  f.snapshot.user={...f.user,_id:'507f1f77bcf86cd799439099'};await assert.rejects(f.service.resolveConflict(options),/same employee/);
+  assert.equal(f.store.pending(owner).length,1);assert.equal(f.store.list(owner,'recovery:').length,0);assert.ok(f.service.activeDay());
+});
+
+test('a failed recovery archive write rolls back the queue and active day together', async t => {
+  const f=fixture(t);await f.login();f.service.clockIn();f.block();await f.service.sync();
+  const owner=f.service.owner,row=f.store.pending(owner)[0],revision=f.service.activeDay().revision;
+  f.snapshot.attendance=[{date:'2026-12-18',clockIn:'10:00',updatedAt:'2026-12-18T05:00:00Z'}];
+  const original=f.store.put.bind(f.store);f.store.put=(owner,key,value)=>{if(key.startsWith('recovery:'))throw new Error('Disk full');return original(owner,key,value);};
+  await assert.rejects(f.service.resolveConflict({operationId:row.id,localRevision:revision,serverVersion:'2026-12-18T05:00:00.000Z'}),/Disk full/);
+  assert.equal(f.store.pending(owner)[0].status,'blocked');assert.ok(f.service.activeDay());assert.equal(f.service.state().recoveryCopies.length,0);
+});
+
 test('the local cache requires PIN unlock and blocks expired offline access', async t => {
   const f = fixture(t); await f.login(); f.service.lock();
   assert.throws(() => f.service.unlock({ pin: '000000' }), /Incorrect/);

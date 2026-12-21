@@ -51,10 +51,11 @@ else {
     });
     window.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'geolocation'));
     window.webContents.session.on('will-download', (_event, item) => item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), path.basename(item.getFilename())) }));
-    ipcMain.handle('hrms:action', async (event, action) => {
+    ipcMain.handle('hrms:action', async (event, action, data) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !trusted(event.senderFrame.url)) throw new Error('Invalid desktop request');
       if (action === 'status' || action === 'state') return bridge.status();
       if (action === 'sync') return bridge.mutate(async () => { await service.sync(); bridge.invalidate(); return bridge.status(); });
+      if (action === 'resolveConflict') return bridge.mutate(async () => { await service.resolveConflict(data); bridge.invalidate(); return bridge.status(); });
       if (action === 'retryRequests') return bridge.mutate(async () => { await service.sync({ requestsOnly: true }); return bridge.status(); });
       throw new Error('Unsupported desktop action');
     });
@@ -62,7 +63,7 @@ else {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !trusted(event.senderFrame.url)) throw new Error('Invalid export');
       const state = service.state(); if (state.locked) throw new Error('Unlock the app first.');
       const selected = await dialog.showSaveDialog(window, { defaultPath: 'HRMS-local-backup.json', filters: [{ name: 'Personal JSON backup', extensions: ['json'] }] });
-      if (!selected.canceled) fs.writeFileSync(selected.filePath, JSON.stringify({ exportedAt: new Date().toISOString(), userId: state.user._id, days: state.days, pending: state.pending }, null, 2));
+      if (!selected.canceled) fs.writeFileSync(selected.filePath, JSON.stringify({ exportedAt: new Date().toISOString(), userId: state.user._id, days: state.days, pending: state.pending, recoveryCopies: state.recoveryCopies }, null, 2));
       return !selected.canceled;
     });
     window.once('ready-to-show', () => { if (!smoke) window.show(); });

@@ -7,8 +7,8 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.3.1.exe`.
-- Signed Android APK: `mobile-release/HRMS-Android-1.3.2.apk`.
+- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.0.exe`.
+- Signed Android APK: `mobile-release/HRMS-Android-1.4.0.apk`.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN
   is needed. **Add another account** opens the first online sign-in for another user.
@@ -43,6 +43,37 @@ and reported for review rather than overwritten. Sync receipts prevent duplicate
 attendance or requests after a lost acknowledgement. The apps reduce cloud
 requests; authentication, synchronization and shared online operations still use
 the backend.
+
+## Attendance on two devices
+
+Clock in on one device and sync before changing devices. A new clock-in checks
+the current personal server snapshot when reachable and adopts an existing
+open attendance day. Work edits remain local until clock-out or Sync Now.
+Two devices that have not uploaded their clock-ins can still record different
+times while offline; those differences cannot be resolved by guessing which
+time is correct.
+
+Native sync and concurrent page reads share a single session-renewal request.
+This avoids submitting the same rotating refresh token concurrently. If older
+app versions have already invalidated the employee's sessions, reconnect and
+sign in again on each device after updating; saved accounts and local work stay
+on the device.
+
+Version 1.4.0 adds attendance conflict recovery under **Saved locally / pending**.
+After Sync Now downloads the central record, compare this device's times with
+the server times. If the server times are correct, explicitly confirm and choose
+**Use server attendance**. The app checks the server version again, atomically
+archives the original local day and queued uploads, then follows the server
+record on this device. It does not change central times, payroll or approvals.
+The archive is included in **Export local backup**, survives restarts and stays
+separate from new attendance uploads. An administrator must review/copy any
+archived work that belongs in the official worksheet; it is not automatically
+merged or marked submitted.
+
+If the server times need correction, use the existing Timing requests/admin
+review workflow before adopting them. If no matching server day exists, ask an
+administrator to review the conflict. Do not uninstall or clear app data while
+unsynced records are still on the device.
 
 ## Local data and packaging
 
