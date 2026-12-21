@@ -2,6 +2,9 @@
   "appId": "com.cloudlabel.hrms",
   "appName": "HRMS",
   "webDir": "mobile/dist",
+  "plugins": {
+    "SystemBars": { "insetsHandling": "css" }
+  },
   "server": {
     "androidScheme": "https",
     "hostname": "localhost",

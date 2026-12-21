@@ -1,0 +1,46 @@
+/* Capacitor 8 supplies these variables when the WebView draws edge-to-edge.
+   It supplies zero when Android already insets the WebView, avoiding double padding. */
+:root {
+  --hrms-safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --hrms-safe-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+  --hrms-safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --hrms-safe-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+}
+.sidebar { padding-top: var(--hrms-safe-top); padding-bottom: var(--hrms-safe-bottom); }
+.topbar { top: var(--hrms-safe-top); padding-right: max(28px, var(--hrms-safe-right)); }
+.main-content { margin-top: calc(var(--topbar-height) + var(--hrms-safe-top)); }
+.mobile-bottom-nav {
+  bottom: calc(12px + var(--hrms-safe-bottom));
+  left: max(12px, var(--hrms-safe-left)); right: max(12px, var(--hrms-safe-right));
+}
+.hrms-sync-overlay {
+  padding: max(16px, var(--hrms-safe-top)) max(16px, var(--hrms-safe-right)) max(16px, var(--hrms-safe-bottom)) max(16px, var(--hrms-safe-left));
+}
+.login-page {
+  min-height: 100dvh;
+  padding: max(24px, var(--hrms-safe-top)) max(16px, var(--hrms-safe-right)) max(24px, var(--hrms-safe-bottom)) max(16px, var(--hrms-safe-left));
+}
+@media (max-width: 991.98px) {
+  .topbar {
+    top: 0; height: calc(112px + var(--hrms-safe-top));
+    align-items: flex-start; gap: 8px;
+    padding: calc(6px + var(--hrms-safe-top)) max(12px, var(--hrms-safe-right)) 0 max(12px, var(--hrms-safe-left));
+  }
+  .topbar-left { flex: 1; min-width: 0; height: 44px; gap: 8px; }
+  .topbar-title { min-width: 0; max-width: 100%; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar-right { flex-shrink: 0; height: 44px; gap: 4px; }
+  .topbar .topbar-news { display: none !important; }
+  .topbar-icon-btn, .topbar .avatar { width: 44px; height: 44px; flex-shrink: 0; }
+  .topbar [data-desktop-sync] {
+    position: absolute; top: calc(56px + var(--hrms-safe-top));
+    left: max(12px, var(--hrms-safe-left)); right: max(12px, var(--hrms-safe-right));
+  }
+  .topbar [data-desktop-sync] > button { flex: 1; min-width: 0; min-height: 44px; white-space: nowrap; }
+  .main-content {
+    margin-top: calc(112px + var(--hrms-safe-top));
+    min-height: calc(100dvh - 112px - var(--hrms-safe-top));
+    padding-left: max(16px, var(--hrms-safe-left)); padding-right: max(16px, var(--hrms-safe-right));
+    padding-bottom: calc(100px + var(--hrms-safe-bottom));
+  }
+  .dropdown-panel { top: calc(112px + var(--hrms-safe-top)); max-height: calc(100dvh - 128px - var(--hrms-safe-top) - var(--hrms-safe-bottom)); }
+}

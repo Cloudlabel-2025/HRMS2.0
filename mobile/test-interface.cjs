@@ -74,6 +74,8 @@ app.whenReady().then(async()=>{
   await wait(()=>js(`window.hrmsTestRuntime.store.pending(window.hrmsTestRuntime.service.owner).length===0&&!!window.hrmsTestRuntime.store.get(window.hrmsTestRuntime.service.owner,'lastSync')`),'Mobile Sync Now failed');
   await js("window.hrms.navigate('/payroll')");await wait(()=>js("document.body.innerText.includes('Payroll')&&!!document.querySelector('[data-desktop-sync]')"),'Original mobile payroll missing');
   const result={passed:true,originalInterface:true,localSQLite:true,offlineWorksheet:true,offlineClockOut:true,savedAccountPasswordUnlock:true,noSeparatePin:true,syncNow:true,receipts:receipts.size};
+  await require('../scripts/mobile-safe-area-ui-check.cjs')({win,js,wait,screenshot:path.resolve('mobile-release/mobile-safe-area-preview.png')});
+  result.mobileSafeAreas=true;
   await require('../scripts/sync-dialog-ui-check.cjs')({win,js,wait,screenshot:path.resolve('mobile-release/sync-dialog-preview.png')});
   result.syncDialogLayout=true;
   fs.writeFileSync(path.resolve('mobile-release/current-interface-test.json'),JSON.stringify(result));console.log(JSON.stringify(result));win.destroy();server.close();app.quit();

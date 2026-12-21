@@ -8,10 +8,14 @@ nested admin layouts. It does not load a second interface from a remote website.
 ## Installation
 
 - Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.3.1.exe`.
-- Signed Android APK: `mobile-release/HRMS-Android-1.3.1.apk`.
+- Signed Android APK: `mobile-release/HRMS-Android-1.3.2.apk`.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN
   is needed. **Add another account** opens the first online sign-in for another user.
+- Android 1.3.2 reserves space for camera cutouts, status bars and system gestures
+  using Capacitor's safe-area values. Phone sync controls have a separate row
+  with touch targets at least 44 CSS pixels high. Portrait and landscape
+  layouts, narrow screens and simulated cutouts are covered by the UI harness.
 - Saved sign-in checks with the server when reachable. Network failures allow
   local password verification during the seven-day offline access window.
   A server denial is never bypassed with the offline cache. Offline access

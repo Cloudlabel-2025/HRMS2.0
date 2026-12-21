@@ -7,6 +7,7 @@ import BootstrapClient from '../src/components/BootstrapClient';
 import { ParamsProvider, useNavigation, navigate, Redirect } from './navigation.jsx';
 import { routes } from 'hrms:routes';
 import '../src/app/globals.css';
+import './mobile.css';
 import { DEFAULT_SERVER } from '../desktop/backend.cjs';
 
 function Screen() {
