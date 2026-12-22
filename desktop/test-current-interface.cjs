@@ -56,7 +56,7 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({show:false,width:1440,height:960,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,offscreen:true}});
   testWindow = win;
   win.webContents.on('console-message', event => { if (event.level === 'error') console.error('UI:', event.message); });
-  ipcMain.handle('hrms:action',(_event,action,data) => action === 'sync' ? bridge.mutate(async()=>{await service.sync();bridge.invalidate();return bridge.status();}) : action === 'resolveConflict' ? bridge.mutate(async()=>{await service.resolveConflict(data);bridge.invalidate();return bridge.status();}) : bridge.status());
+  ipcMain.handle('hrms:action',(_event,action,data) => action === 'sync' ? bridge.mutate(async()=>{await service.sync({retryBlocked:true});bridge.invalidate();return bridge.status();}) : action === 'resolveConflict' ? bridge.mutate(async()=>{await service.resolveConflict(data);bridge.invalidate();return bridge.status();}) : bridge.status());
   const js = source => win.webContents.executeJavaScript(source);
   const wait = async (check,message) => {for(let i=0;i<200;i++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}throw new Error(message);};
   await win.loadURL(gateway.startUrl);
@@ -76,6 +76,10 @@ app.whenReady().then(async () => {
   await wait(()=>service.activeDay()?.workProgress.some(row=>row.taskDetails==='Saved from the EXISTING HRMS worksheet'),'Original worksheet autosave failed offline');
   await require('../scripts/click-modal-sync.cjs')({win,js,wait});
   await wait(()=>js(`!!document.querySelector('[data-sync-overlay] [role="alert"]')&&document.querySelector('[data-sync-overlay] [role="alert"]').textContent.toLowerCase().includes('offline')&&!document.querySelector('.hrms-sync-footer .btn-primary').disabled`),'Modal sync did not report the offline error or re-enable its button');
+  await wait(()=>js(`document.querySelector('[data-sync-result]')?.textContent.includes('Sync failed')`),'Failed sync outcome was not shown');
+  await js(`document.querySelector('[data-sync-overlay] [aria-label="Close"]').click()`);
+  await js(`document.querySelector('[data-desktop-sync] button').click()`);
+  await wait(()=>js(`document.querySelector('[data-sync-result]')?.textContent.includes('Sync failed')`),'Failed sync outcome was lost when reopening the modal');
   await js(`document.querySelector('[data-sync-overlay] [aria-label="Close"]').click()`);
   fs.mkdirSync(path.resolve('desktop-release'),{recursive:true});
   win.webContents.invalidate();await new Promise(resolve=>setTimeout(resolve,300));
@@ -91,6 +95,8 @@ app.whenReady().then(async () => {
   offline=false;
   await require('../scripts/click-modal-sync.cjs')({win,js,wait});
   await wait(()=>store.pending(service.owner).length===0&&!!store.get(service.owner,'lastSync'),'Original Sync Now did not upload the queued day');
+  await wait(()=>js(`document.querySelector('[data-sync-result]')?.textContent.includes('Sync successful')`),'Successful sync was not shown in the modal');
+  await js(`document.querySelector('[data-sync-overlay] [aria-label="Close"]').click()`);
   await win.loadURL(gateway.origin+'/payroll');
   await wait(()=>js(`document.body.innerText.includes('Payroll')&&!!document.querySelector('[data-desktop-sync]')`),'Original payroll module did not load inside the EXE');
   const result={passed:true,source:'existing HRMS Next.js interface',originalLogin:true,originalSidebar:true,originalDashboard:true,originalAttendance:true,originalPayroll:true,offlineWorksheet:true,offlineClockOut:true,savedPasswordUnlock:true,noSeparatePin:true,syncNow:true,receipts:receipts.size};

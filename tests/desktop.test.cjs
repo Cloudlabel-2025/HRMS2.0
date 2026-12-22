@@ -54,6 +54,39 @@ function fixture(t) {
   };
 }
 
+test('automatic clock-out is durable offline, closes breaks at the deadline and queues exactly once while locked',async t=>{
+  const f=fixture(t);await f.login();f.service.clockIn();f.service.updateWork({taskDetails:'Keep unfinished work'});f.service.breakAction({ruleIdx:0});
+  const owner=f.service.owner;f.offline(true);f.service.lock();f.calls.length=0;
+  f.time('2026-12-18T18:29:59Z');assert.equal(f.service.applyAutomaticClockOuts(),0);
+  f.time('2026-12-18T18:30:00Z');assert.equal(f.service.applyAutomaticClockOuts(),1);
+  assert.equal(f.service.owner,null);assert.equal(f.calls.length,0);
+  const day=f.store.get(owner,'day:2026-12-18');assert.equal(day.clockOutAt,'2026-12-18T18:30:00.000Z');assert.equal(day.autoLoggedOut,true);
+  assert.equal(day.breaks[0].end,'00:00');assert.equal(day.workProgress[0].endTime,'00:00');assert.equal(day.workProgress[0].taskDetails,'Keep unfinished work');
+  assert.equal(f.service.applyAutomaticClockOuts(),0);assert.equal(f.store.pending(owner).length,1);
+  const id=f.store.pending(owner)[0].id;f.restart();assert.equal(f.service.applyAutomaticClockOuts(),0);assert.equal(f.store.pending(owner)[0].id,id);
+  f.service.unlock({pin:'123456'});f.offline(false);await f.service.sync();assert.equal(f.store.pending(owner).length,0);assert.equal(f.service.state().lastSyncAttempt.status,'success');
+});
+
+test('automatic clock-out uses the pinned overnight shift, zero buffer, and catches up after restart',async t=>{
+  const f=fixture(t);f.snapshot.schedules['2026-12-18']={startTime:'22:00',endTime:'06:00',autoLogoutAfterShiftEnd:0};
+  f.time('2026-12-18T16:30:00Z');await f.login();f.service.clockIn();const owner=f.service.owner;
+  f.snapshot.schedules={};f.restart();f.time('2026-12-19T03:30:00Z');assert.equal(f.service.applyAutomaticClockOuts(),1);
+  assert.equal(f.store.get(owner,'day:2026-12-18').clockOutAt,'2026-12-19T00:30:00.000Z');
+});
+
+test('automatic clock-out preserves an existing manual clock-out',async t=>{
+  const f=fixture(t);await f.login();f.service.clockIn();f.time('2026-12-18T12:30:00Z');await f.service.clockOut();
+  f.time('2026-12-19T12:30:00Z');assert.equal(f.service.applyAutomaticClockOuts(),0);assert.equal(f.service.state().days[0].clockOutAt,'2026-12-18T12:30:00.000Z');
+});
+
+test('automatic clock-out never guesses a missing schedule or creates employer attendance',async t=>{
+  const f=fixture(t);await f.login();f.service.clockIn();const owner=f.service.owner;
+  let day=f.store.get(owner,'day:2026-12-18');delete day.scheduleSnapshot;f.store.put(owner,'day:'+day.date,day);
+  f.store.put(owner,'snapshot',{...f.snapshot,schedules:{}});f.time('2026-12-19T12:30:00Z');assert.equal(f.service.applyAutomaticClockOuts(),0);
+  f.store.put(owner,'snapshot',f.snapshot);const account=f.store.get(owner,'account');account.user.role='super_admin';f.store.put(owner,'account',account);
+  assert.equal(f.service.applyAutomaticClockOuts(),0);assert.equal(f.store.pending(owner).length,0);
+});
+
 test('a persisted SQLite day survives restart without any server request', async t => {
   const f = fixture(t); await f.login(); f.calls.length = 0; f.offline(true);
   f.service.clockIn(); f.service.updateWork({ taskDetails: 'Offline task', remarks: 'Saved', note: 'Day note' });
@@ -117,6 +150,33 @@ test('server conflicts preserve the local day and remain visible without repeate
   assert.equal(result.pending[0].status, 'blocked'); assert.equal(result.days[0].dirty, true);
   const count = f.calls.filter(row => row.url.endsWith('/api/desktop/sync')).length;
   await f.service.sync(); assert.equal(f.calls.filter(row => row.url.endsWith('/api/desktop/sync')).length, count);
+});
+
+test('every sync attempt persists its outcome, while failed retries do not advance last success', async t=>{
+  const f=fixture(t);await f.login();f.service.clockIn();await f.service.sync();
+  const success=f.service.state().lastSyncAttempt;assert.equal(success.status,'success');assert.equal(success.uploaded,1);
+  const lastSuccess=f.service.state().lastSync;f.time('2026-12-18T05:30:00Z');f.service.updateWork({taskDetails:'New unsent work'});f.block();
+  await f.service.sync({retryBlocked:true});const failed=f.service.state().lastSyncAttempt;
+  assert.equal(failed.status,'failed');assert.equal(failed.remaining,1);assert.equal(f.service.state().lastSync,lastSuccess);
+  const previousCalls=f.calls.length;await f.service.sync({retryBlocked:true});assert.ok(f.calls.length>previousCalls,'Explicit retry rechecks blocked operations');
+  f.restart();f.service.unlock({pin:'123456'});assert.equal(f.service.state().lastSyncAttempt.status,'failed');
+});
+
+test('explicit sync closes older pending attendance before retrying a newer blocked day',async t=>{
+  const f=fixture(t);await f.login();const owner=f.service.owner,dates=['2026-12-18','2026-12-17'];
+  for(const date of dates){const day={date,clockInAt:date+'T04:30:00.000Z',clockOutAt:date+'T12:30:00.000Z',reason:'',baseUpdatedAt:null,workProgress:[],breaks:[],note:'',revision:1,dirty:true};f.store.put(owner,'day:'+date,day);const id=f.store.enqueue(owner,'attendance',day,{date,revision:1});f.store.failed(owner,id,'Another attendance day is open on the server',true);}
+  const order=[];f.service.transport=async(url,options)=>{
+    if(url.endsWith('/api/auth/me'))return {status:200,json:{success:true,data:f.user}};
+    if(url.endsWith('/api/desktop/snapshot'))return {status:200,json:{success:true,data:f.snapshot}};
+    order.push(options.body.payload.date);if(options.body.payload.date==='2026-12-18'&&!order.includes('2026-12-17'))return {status:409,json:{success:false,error:'Another attendance day is open'}};
+    return {status:200,json:{success:true,data:{operationId:options.body.id,result:{version:'2026-12-18T13:00:00.000Z',record:{date:options.body.payload.date}}}}};
+  };
+  await f.service.sync({retryBlocked:true});assert.deepEqual(order,['2026-12-17','2026-12-18']);assert.equal(f.service.state().lastSyncAttempt.status,'success');assert.equal(f.store.pending(owner).length,0);
+});
+
+test('request-only synchronization cannot claim all attendance was synchronized',async t=>{
+  const f=fixture(t);await f.login();f.service.clockIn();await f.service.submit({kind:'leave',payload:{typeCode:'CL',from:'2026-12-19',to:'2026-12-19',reason:'Medical appointment'}});
+  assert.equal(f.service.state().lastSync,null);assert.equal(f.service.state().lastSyncAttempt,null);assert.equal(f.service.activeDay().dirty,true);
 });
 
 test('two devices can adopt server attendance without losing their different local clock times or work', async t => {

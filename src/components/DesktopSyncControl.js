@@ -9,13 +9,16 @@ async function flushLocalWork() {
   await Promise.all(waits);
 }
 
-export default function DesktopSyncControl() {
+export default function DesktopSyncControl({onRefresh}) {
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState(false);
   const [message, setMessage] = useState('');
+  const [messageKind,setMessageKind]=useState('warning');
   const [confirmedRecovery, setConfirmedRecovery] = useState('');
   const dialog = useRef(null);
+  const automaticClockOuts=useRef(null);
+  const refresh=useRef(onRefresh);refresh.current=onRefresh;
   const showDetails = details && status && !status.locked;
   useEffect(() => {
     if (!showDetails) return;
@@ -42,12 +45,16 @@ export default function DesktopSyncControl() {
   }, [showDetails]);
   useEffect(() => {
     if (!window.hrms) return;
-    const update = () => window.hrms.invoke('status').then(setStatus).catch(() => {});
+    const update = () => window.hrms.invoke('status').then(result=>{
+      setStatus(result);
+      if(!result.locked && automaticClockOuts.current!==null && result.automaticClockOuts!==automaticClockOuts.current)refresh.current?.();
+      automaticClockOuts.current=result.locked?null:result.automaticClockOuts;
+    }).catch(() => {});
     update();
     const interval = setInterval(update, 5000); // IPC / SQLite only: no cloud polling.
     const online = () => { window.hrms.invoke('retryRequests').then(setStatus).catch(() => {}); };
     window.addEventListener('online', online);
-    const pending = event => { setMessage(event.detail.message); setDetails(true); update(); };
+    const pending = event => { setMessage(event.detail.message);setMessageKind('warning'); setDetails(true); update(); };
     window.addEventListener('hrms-desktop-pending', pending);
     return () => { clearInterval(interval); window.removeEventListener('online', online); window.removeEventListener('hrms-desktop-pending', pending); };
   }, []);
@@ -57,9 +64,9 @@ export default function DesktopSyncControl() {
     try {
       await flushLocalWork();
       const result = await window.hrms.invoke('sync'); setStatus(result);
-      if (result.lastError || result.conflicts?.length) { setMessage(result.conflicts?.length ? `${result.conflicts.length} upload(s) are blocked and need review below. Sync Now cannot overwrite conflicting attendance. Your local work is preserved.` : result.lastError); setDetails(true); }
-      else window.location.reload();
-    } catch (error) { setMessage(error.message); setDetails(true); }
+      setMessage(result.lastSyncAttempt?.message || result.lastError || 'Sync finished. Check the result below.');
+      setMessageKind(result.lastSyncAttempt?.status==='success'?'success':'danger');setDetails(true);onRefresh?.();
+    } catch (error) { setMessage(error.message);setMessageKind('danger'); setDetails(true); }
     finally { setBusy(false); }
   };
   const recover = async row => {
@@ -69,7 +76,7 @@ export default function DesktopSyncControl() {
       setStatus(await window.hrms.invoke('resolveConflict',{operationId:row.id,serverVersion:row.serverVersion,localRevision:row.localRevision}));
       window.location.reload();
     } catch(error) {
-      setMessage(error.message);
+      setMessage(error.message);setMessageKind('danger');
       try {setStatus(await window.hrms.invoke('status'));} catch {}
     } finally {setBusy(false);setConfirmedRecovery('');}
   };
@@ -85,11 +92,22 @@ export default function DesktopSyncControl() {
         {busy && <p role="status" aria-live="polite">Saving on this device and checking the server…</p>}
         <p className="text-muted">Other HRMS features use their existing online workflows. Previously downloaded views remain available locally.</p>
         <p>Queued uploads: <strong>{status.pending}</strong> · Days with local changes: <strong>{status.dirtyDays}</strong></p>
-        <p>Last sync: {status.lastSync ? new Date(status.lastSync).toLocaleString() : 'Not yet synchronized'}</p>
-        {(message || status.lastError) && <div className="alert alert-warning" role="alert">{message || status.lastError}</div>}
+        <p>Last successful sync: {status.lastSync ? new Date(status.lastSync).toLocaleString() : 'Not yet synchronized'}</p>
+        {status.lastSyncAttempt && <div data-sync-result className={`alert ${status.lastSyncAttempt.status==='success'?'alert-success':status.lastSyncAttempt.status==='running'?'alert-info':'alert-danger'}`} role="status" aria-live="polite">
+          <strong>{status.lastSyncAttempt.status==='success'?'Sync successful':status.lastSyncAttempt.status==='partial'?'Sync partially completed':status.lastSyncAttempt.status==='running'?(status.syncing?'Sync in progress':'Previous sync interrupted'):'Sync failed'}</strong>
+          <div>{status.lastSyncAttempt.message}</div>
+          <small>Attempt: {new Date(status.lastSyncAttempt.finishedAt || status.lastSyncAttempt.startedAt).toLocaleString()}</small>
+        </div>}
+        {(message || status.lastError) && <div className={`alert alert-${message?messageKind:'warning'}`} role="alert">{message || status.lastError}</div>}
         {status.recoveryCount>0 && <div className="alert alert-info">{status.recoveryCount} device recovery copy/copies saved. Export local backup to review the original work. Recovery work is not automatically submitted online.</div>}
         {status.conflicts?.map(row => <div className="alert alert-warning" key={row.id} data-attendance-conflict={row.id}>
           <strong>{row.kind}{row.payload?.date?` · ${row.payload.date}`:''}</strong><p className="mb-2">{row.error}</p>
+          {row.kind==='attendance' && <>
+            <p className="mb-1">Queued clock-in: {row.queuedClockInAt?new Date(row.queuedClockInAt).toLocaleString():'Missing'}</p>
+            <p>Queued clock-out: {row.queuedClockOutAt?new Date(row.queuedClockOutAt).toLocaleString():'Still open'}</p>
+            {/Invalid device clock times/i.test(row.error) && <p>The saved timestamps need review: clock-out must follow clock-in, be within 36 hours, and not be in the future. Sync does not change recorded times automatically.</p>}
+            {/Another attendance day is open/i.test(row.error) && <p>Resolve the older open day first{row.serverOpenDays?.length?`: ${row.serverOpenDays.map(day=>`${day.date} (${day.clockIn})`).join(', ')}`:'.'}. Sync Now retries attendance uploads in date order.</p>}
+          </>}
           {row.kind==='attendance' && row.serverClockIn && row.serverVersion && row.localRevision!=null && <>
             <p className="mb-1">This device: {row.localClockIn || '—'} → {row.localClockOut || 'Still open'}</p>
             <p>Server: {row.serverClockIn} → {row.serverClockOut || 'Still open'}</p>

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, safeStorage, dialog, shell, Menu, utilityProcess } = require('electron');
+const { app, BrowserWindow, ipcMain, session, safeStorage, dialog, shell, Menu, utilityProcess, powerMonitor } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { LocalStore } = require('./store.cjs');
@@ -8,7 +8,7 @@ const { InterfaceBridge } = require('./interface-bridge.cjs');
 const { startGateway } = require('./gateway.cjs');
 const { startLocalInterface } = require('./interface-server.cjs');
 
-let store, service, window, nextProcess, gateway;
+let store, service, window, nextProcess, gateway, attendanceTimer;
 const smoke = process.argv.includes('--desktop-smoke');
 app.setName('HRMS Desktop');
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -36,6 +36,24 @@ else {
     };
     service = new DesktopService({ store, transport, resetSession: () => remoteSession.clearStorageData({ storages: ['cookies'] }) });
     const bridge = new InterfaceBridge(service, rawTransport);
+    // Main-process checks survive idle sign-out and renderer throttling. Work
+    // for locked profiles is saved without unlocking or borrowing a session.
+    let ticking=false,lastAutomaticRetry=0;
+    const attendanceTick=async()=>{
+      if(ticking || !store)return;ticking=true;
+      try {
+        await bridge.mutate(async()=>{
+          if(service.applyAutomaticClockOuts())bridge.invalidate();
+          if(service.owner && Date.now()-lastAutomaticRetry>=60000 && store.list(service.owner,'day:').some(row=>row.value.autoLoggedOut && row.value.dirty && !store.pending(service.owner).some(upload=>upload.kind==='attendance' && upload.meta.date===row.value.date && upload.status==='blocked'))) {
+            lastAutomaticRetry=Date.now();await service.sync();bridge.invalidate();
+          }
+        });
+      } catch(error) { service.lastError=error.message; }
+      finally { ticking=false; }
+    };
+    await attendanceTick();
+    attendanceTimer=setInterval(attendanceTick,15000);
+    powerMonitor.on('resume',attendanceTick);
     const directory = app.isPackaged ? path.join(process.resourcesPath, 'interface') : path.join(__dirname, 'interface');
     const local = await startLocalInterface(utilityProcess, directory); nextProcess = local.process;
     gateway = await startGateway({ nextPort: local.port, bridge });
@@ -54,7 +72,7 @@ else {
     ipcMain.handle('hrms:action', async (event, action, data) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !trusted(event.senderFrame.url)) throw new Error('Invalid desktop request');
       if (action === 'status' || action === 'state') return bridge.status();
-      if (action === 'sync') return bridge.mutate(async () => { await service.sync(); bridge.invalidate(); return bridge.status(); });
+      if (action === 'sync') return bridge.mutate(async () => { await service.sync({retryBlocked:true}); bridge.invalidate(); return bridge.status(); });
       if (action === 'resolveConflict') return bridge.mutate(async () => { await service.resolveConflict(data); bridge.invalidate(); return bridge.status(); });
       if (action === 'retryRequests') return bridge.mutate(async () => { await service.sync({ requestsOnly: true }); return bridge.status(); });
       throw new Error('Unsupported desktop action');
@@ -82,4 +100,4 @@ else {
   }).catch(error => { console.error('HRMS Desktop:', error.message); if (!smoke) dialog.showErrorBox('HRMS could not start', error.message); app.exit(1); });
 }
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { if (gateway) gateway.server.close(); if (nextProcess) nextProcess.kill(); if (store) { store.close(); store = null; } });
+app.on('before-quit', () => { clearInterval(attendanceTimer); if (gateway) gateway.server.close(); if (nextProcess) nextProcess.kill(); if (store) { service?.applyAutomaticClockOuts(); store.close(); store = null; } });

@@ -73,7 +73,7 @@ export default function Topbar({ title, onMenuClick, isReadOnly, onRefresh, refr
       </div>
 
       <div className="topbar-right">
-        <DesktopSyncControl />
+        <DesktopSyncControl onRefresh={onRefresh} />
         <button type="button" className="topbar-news d-none d-md-flex" onClick={() => router.push('/communication')} aria-label="Open announcements">
           <span className="topbar-news-label"><i className="bi bi-megaphone-fill" /> News</span>
           <span className="topbar-news-viewport">

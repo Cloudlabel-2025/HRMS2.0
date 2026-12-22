@@ -28,6 +28,7 @@ export const desktopDaySchema = z.object({
   }).strict()).max(100),
   note: z.string().max(4000).default(''),
   permissionEnd: time.optional(),
+  autoLoggedOut: z.literal(true).optional(),
 }).strict();
 
 // Include only business fields when detecting a concurrent attendance edit.

@@ -15,6 +15,10 @@ import { POST as permission } from '@/app/api/self-service/requests/route';
 import { desktopEvents } from '@/lib/desktop-events';
 import { publishAttendance } from '@/lib/sse';
 import { closePermissionEarly } from '@/lib/permission-work';
+import { autoClockOutDeadline } from '@/lib/auto-clock-out';
+import { checkAndApplyAutoLogout } from '@/lib/attendance-utils';
+import { getShiftConfig } from '@/lib/attendance-constants';
+import { getGlobalConfig } from '@/lib/payroll-cycle';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -76,6 +80,10 @@ export async function POST(req) {
         const localStart = await toTzLocal(start);
         const schedule = await resolveShiftAtTime(user, localStart);
         if (schedule.date !== day.date || isBeforeEmployment(day.date, user)) throw new Rejected('Attendance date does not match the shift or joining date', 400);
+        const autoConfig=day.autoLoggedOut ? await getGlobalConfig() : null;
+        if(day.autoLoggedOut && (!end || autoClockOutDeadline(day.date,schedule.shift,autoConfig.timezone || 'Asia/Kolkata')!==end.toISOString())) {
+          throw new Rejected('Automatic clock-out no longer matches the configured shift deadline. Review the local record.',409);
+        }
         const stored = await Attendance.findOne({ userId: user._id, date: day.date }).lean();
         // A daily sweep may insert an automatic absent placeholder while the
         // device is offline. It contains no human edit and must not block the
@@ -124,7 +132,11 @@ export async function POST(req) {
             }
           }
         }
-        if (end && !previouslyClosed) {
+        if (end && !previouslyClosed && day.autoLoggedOut) {
+          const automatic=await Attendance.findById(record._id);
+          if(!await checkAndApplyAutoLogout(automatic,await toTzLocal(end),getShiftConfig(schedule.shift,autoConfig),schedule.shift))throw new Rejected('Automatic clock-out deadline has not been reached');
+          await automatic.save();record=automatic;
+        } else if (end && !previouslyClosed) {
           const closed = await execute(clock, '/api/attendance/clock', { action: 'out', clientTime: day.clockOutAt });
           record = closed.record;
           if (record.date !== day.date) throw new Rejected('Clock-out resolved to another attendance day');

@@ -17,9 +17,13 @@ class InterfaceBridge {
     return { locked: state.locked, server: state.server, pending: state.pending?.length || 0,
       dirtyDays: state.days?.filter(day => day.dirty).length || 0,
       recoveryCount: state.recoveryCopies?.length || 0,
+      lastSyncAttempt:state.lastSyncAttempt || null,syncing:!!state.syncing,
+      automaticClockOuts:(state.days || []).filter(day=>day.autoLoggedOut).map(day=>`${day.date}:${day.clockOutAt}`).sort().join('|'),
       conflicts: state.pending?.filter(row => row.status === 'blocked').map(row => {
         const day=state.days.find(day=>day.date===row.payload.date),server=state.snapshot.attendance?.find(day=>day.date===row.payload.date);
-        return {...row,localRevision:day?.revision,localClockIn:day?.clockInAt?this.service.wall(day.clockInAt).time:null,localClockOut:day?.clockOutAt?this.service.wall(day.clockOutAt).time:null,
+        return {...row,localRevision:day?.revision,queuedClockInAt:row.payload.clockInAt,queuedClockOutAt:row.payload.clockOutAt,
+          serverOpenDays:(state.snapshot.attendance||[]).filter(record=>record.date!==row.payload.date && record.clockIn && !record.clockOut).map(record=>({date:record.date,clockIn:record.clockIn})),
+          localClockIn:day?.clockInAt?this.service.wall(day.clockInAt).time:null,localClockOut:day?.clockOutAt?this.service.wall(day.clockOutAt).time:null,
           serverClockIn:server?.clockIn,serverClockOut:server?.clockOut,serverVersion:server?.updatedAt?new Date(server.updatedAt).toISOString():null};
       }) || [],
       lastSync: state.lastSync || null, lastError: state.lastError || '', hasAccount: state.hasAccount || false, accounts:state.accounts || this.service.savedAccounts() };
@@ -64,12 +68,12 @@ class InterfaceBridge {
   record(day) {
     const snapshot = this.service.getSnapshot(), user = this.service.account().user;
     const base = { ...(snapshot.attendance?.find(row => row.date === day.date) || day.uiRecord || {}), ...(day.serverRecord || {}) };
-    const shift = base.scheduleSnapshot || snapshot.schedules?.[day.date];
+    const shift = day.scheduleSnapshot || base.scheduleSnapshot || snapshot.schedules?.[day.date];
     const cfg = rules.getShiftConfig(shift, snapshot.settings || {});
     const clockIn = this.service.wall(day.clockInAt).time;
     const clockOut = day.clockOutAt ? this.service.wall(day.clockOutAt).time : null;
     const record = { ...base, _id: base._id || `local_${day.date}`, userId: user, date: day.date,
-      clockIn, clockOut, note: day.note || '', workProgress: plain(day.workProgress), breaks: plain(day.breaks),
+      clockIn, clockOut, autoLoggedOut:!!day.autoLoggedOut || !!base.autoLoggedOut, note: day.note || '', workProgress: plain(day.workProgress), breaks: plain(day.breaks),
       timelineRevision: day.timelineRevision ?? day.revision ?? 0, shiftId: shift?._id, shiftName: shift?.name, shiftStartTime: shift?.startTime,
       shiftEndTime: shift?.endTime, scheduleSnapshot: shift, effectiveShift: shift, _desktopPending: !!day.dirty };
     const permission = (snapshot.requests || []).find(row => row.status === 'approved' && row.payload?.date === day.date);

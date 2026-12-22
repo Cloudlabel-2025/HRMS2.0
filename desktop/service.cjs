@@ -185,11 +185,17 @@ class DesktopService {
     const account = this.account(); const snapshot = this.getSnapshot();
     const days = this.store.list(this.owner, 'day:').map(row => row.value);
     return { locked: false, user: account.user, snapshot, days,
+      lastSyncAttempt: this.store.get(this.owner,'lastSyncAttempt'),
       recoveryCopies: this.store.list(this.owner, 'recovery:').map(row => row.value),
       pending: this.store.pending(this.owner).map(row => ({ id: row.id, kind: row.kind, status: row.status, error: row.error, created: row.created, payload: row.operation.payload })),
       syncing: this.syncing, lastError: this.lastError, lastSync: this.store.get(this.owner, 'lastSync'), server: this.server, offlineUntil: account.validUntil };
   }
-  saveDay(day) { day.revision = (day.revision || 0) + 1; day.dirty = true; this.store.put(this.owner, 'day:' + day.date, day); }
+  saveDay(day) {
+    const snapshot=this.getSnapshot();
+    if(!day.scheduleSnapshot && snapshot.schedules?.[day.date])day.scheduleSnapshot=clone(snapshot.schedules[day.date]);
+    day.timezone ??= snapshot.settings?.timezone || 'Asia/Kolkata';
+    day.revision = (day.revision || 0) + 1; day.dirty = true; this.store.put(this.owner, 'day:' + day.date, day);
+  }
   activeDay() { return this.store.list(this.owner, 'day:').map(row => row.value).find(day => day.clockInAt && !day.clockOutAt); }
   async refreshBeforeClockIn() {
     const account = this.account();
@@ -280,9 +286,9 @@ class DesktopService {
     }
     this.saveDay(day); return this.state();
   }
-  queueDays() {
-    for (const { value: day } of this.store.list(this.owner, 'day:')) {
-      if (!day.dirty || this.store.pending(this.owner).some(row => row.kind === 'attendance' && row.meta.date === day.date)) continue;
+  queueDays(owner = this.owner) {
+    for (const { value: day } of this.store.list(owner, 'day:')) {
+      if (!day.dirty || this.store.pending(owner).some(row => row.kind === 'attendance' && row.meta.date === day.date)) continue;
       const { date, clockInAt, clockOutAt, reason, baseUpdatedAt, note } = day;
       const workProgress = (day.workProgress || []).filter(row => row.type === 'task').map(row => ({
         type: 'task', taskDetails: row.taskDetails || '', startTime: row.startTime, endTime: row.endTime || null,
@@ -290,9 +296,33 @@ class DesktopService {
         ...Object.fromEntries(['carriedForward','completedAt','completedDate','tries'].filter(key => row[key] != null && row[key] !== '').map(key => [key, row[key]])),
       }));
       const breaks = (day.breaks || []).map(row => ({ type: row.type, name: row.name || '', ruleIdx: row.ruleIdx ?? null, start: row.start, end: row.end || null }));
-      this.store.enqueue(this.owner, 'attendance', { date, clockInAt, clockOutAt, reason, baseUpdatedAt, workProgress, breaks, note,
+      this.store.enqueue(owner, 'attendance', { date, clockInAt, clockOutAt, reason, baseUpdatedAt, workProgress, breaks, note,
+        ...(day.autoLoggedOut ? { autoLoggedOut:true } : {}),
         ...(day.permissionEnd ? { permissionEnd: day.permissionEnd } : {}) }, { date, revision: day.revision });
     }
+  }
+  applyAutomaticClockOuts() {
+    const {autoClockOutDeadline}=require('./shared.cjs');
+    let closed=0;
+    for(const {owner,account} of this.store.accounts()) {
+      if(account.migratedTo || account.user?.role==='super_admin')continue;
+      const snapshot=this.store.get(owner,'snapshot',{});
+      for(const {value:day} of this.store.list(owner,'day:')) {
+        if(!day.clockInAt || day.clockOutAt)continue;
+        const shift=day.scheduleSnapshot || day.uiRecord?.scheduleSnapshot || snapshot.schedules?.[day.date];
+        const timezone=day.timezone || snapshot.settings?.timezone || 'Asia/Kolkata';
+        const deadline=autoClockOutDeadline(day.date,shift,timezone);
+        if(!deadline || Date.parse(deadline)>this.clock().getTime() || Date.parse(deadline)<Date.parse(day.clockInAt))continue;
+        const end=parts(deadline,timezone).time;
+        day.clockOutAt=deadline;day.autoLoggedOut=true;day.scheduleSnapshot=clone(shift);day.timezone=timezone;
+        for(const row of day.workProgress || [])if(!row.endTime){row.endTime=end;row.status='pending';row.carriedForward=true;}
+        for(const row of day.breaks || [])if(!row.end)row.end=end;
+        day.revision=(day.revision || 0)+1;day.dirty=true;
+        this.store.transaction(()=>{this.store.put(owner,'day:'+day.date,day);this.queueDays(owner);});
+        closed++;
+      }
+    }
+    return closed;
   }
   async clockOut({ clientTime } = {}) {
     this.account(); const day = this.activeDay();
@@ -312,9 +342,12 @@ class DesktopService {
     this.lastSubmissionId = this.store.enqueue(this.owner, kind, clone(payload));
     await this.sync({ requestsOnly: true }); return this.state();
   }
-  async sync({ requestsOnly = false } = {}) {
+  async sync({ requestsOnly = false, retryBlocked = false } = {}) {
     const account = this.account();
     if (this.syncing) return this.state();
+    const owner=this.owner,attemptKey=requestsOnly?'lastRequestSyncAttempt':'lastSyncAttempt';
+    const attempt={startedAt:this.clock().toISOString(),finishedAt:null,status:'running',uploaded:0,remaining:0,items:[],message:'Syncing with the server…'};
+    this.store.put(owner,attemptKey,attempt);
     this.syncing = true; this.lastError = '';
     try {
       // An explicit identity check prevents a saved session for another
@@ -326,11 +359,17 @@ class DesktopService {
       let failed = false;
       const attempted = new Set();
       for (let batch = 0; batch < 100; batch++) {
-        const row = this.store.pending(this.owner).find(item => !attempted.has(item.id) && (!requestsOnly || item.kind !== 'attendance'));
+        const candidates=this.store.pending(this.owner).filter(item=>!attempted.has(item.id) && (!requestsOnly || item.kind !== 'attendance'));
+        // Close earlier pending attendance before uploading a later day that
+        // depends on it. Preserve request order and immutable operation IDs.
+        const attendance=candidates.filter(item=>item.kind==='attendance').sort((a,b)=>(a.meta.date||'').localeCompare(b.meta.date||'') || a.seq-b.seq);
+        const row=candidates[0]?.kind==='attendance'?attendance[0]:candidates[0];
         if (!row) break;
         attempted.add(row.id);
         if (requestsOnly && row.kind === 'attendance') continue;
-        if (row.status === 'blocked') { failed = true; continue; }
+        if (row.status === 'blocked' && !(retryBlocked && row.kind==='attendance')) {
+          failed=true;attempt.items.push({id:row.id,kind:row.kind,date:row.meta?.date||null,status:'blocked',error:row.error});continue;
+        }
         try {
           const data = await this.request('/api/desktop/sync', 'POST', row.operation);
           if (data.operationId !== row.id) throw new Error('The server did not acknowledge this operation.');
@@ -342,11 +381,15 @@ class DesktopService {
               this.store.put(this.owner, 'day:' + day.date, day);
             }
             this.store.finish(this.owner, row.id, data.result);
+            attempt.uploaded++;attempt.items.push({id:row.id,kind:row.kind,date:row.meta?.date||null,status:'uploaded'});
+            this.store.put(owner,attemptKey,attempt);
             if (!requestsOnly) this.queueDays();
           });
         } catch (e) {
           const blocked = [400, 403, 404, 409, 422].includes(e.status);
           this.store.failed(this.owner, row.id, e.message, blocked); failed = true; this.lastError = e.message;
+          attempt.items.push({id:row.id,kind:row.kind,date:row.meta?.date||null,status:blocked?'blocked':'failed',error:e.message});
+          this.store.put(owner,attemptKey,attempt);
           if (!blocked) break;
         }
       }
@@ -359,10 +402,20 @@ class DesktopService {
       account.user = latestUser;
       account.validUntil = new Date(this.clock().getTime() + 7 * 86400000).toISOString();
       this.store.put(this.owner, 'account', account);
-      if (!failed) this.store.put(this.owner, 'lastSync', this.clock().toISOString());
       if (failed && !this.lastError) this.lastError = 'Some records need administrator review. Your local copy is preserved.';
     } catch (e) { this.lastError = e.message; }
-    finally { this.syncing = false; }
+    finally {
+      this.syncing = false;
+      attempt.finishedAt=this.clock().toISOString();
+      attempt.remaining=this.store.pending(owner).filter(row=>!requestsOnly || row.kind!=='attendance').length;
+      const dirty=!requestsOnly && this.store.list(owner,'day:').some(row=>row.value.dirty);
+      const incomplete=!!this.lastError || attempt.remaining>0 || dirty;
+      attempt.status=incomplete?(attempt.uploaded?'partial':'failed'):'success';
+      attempt.message=incomplete?`${attempt.uploaded} upload(s) completed; ${attempt.remaining} still pending. ${this.lastError || 'Local changes remain on this device.'}`
+        :attempt.uploaded?`Successfully synced ${attempt.uploaded} upload(s).`:'Sync completed successfully. No pending changes.';
+      this.store.put(owner,attemptKey,attempt);
+      if(!requestsOnly && attempt.status==='success')this.store.put(owner,'lastSync',attempt.finishedAt);
+    }
     return this.state();
   }
 }

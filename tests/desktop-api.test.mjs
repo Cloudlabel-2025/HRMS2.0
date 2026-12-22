@@ -52,6 +52,16 @@ test('desktop API uses the actual attendance rules and atomic MongoDB receipts',
     assert.equal((await api.snapshot(new Request('https://hrms.example.invalid/api/desktop/snapshot'))).status, 401);
   });
   const good = operation();
+  await t.test('offline automatic clock-out validates the shift deadline and retains automatic payroll semantics',async()=>{
+    const auto=operation(),autoDate=new Date(Date.parse(date+'T12:00:00Z')-10*86400000).toISOString().slice(0,10);
+    Object.assign(auto.payload,{date:autoDate,clockInAt:autoDate+'T04:30:00.000Z',clockOutAt:autoDate+'T18:30:00.000Z',autoLoggedOut:true});
+    const invalid=structuredClone(auto);invalid.id=randomUUID();invalid.payload.clockOutAt=autoDate+'T12:30:00.000Z';
+    assert.equal((await send(invalid)).status,409);assert.equal(await api.Attendance.countDocuments({userId:user._id,date:autoDate}),0);
+    const response=await send(auto);assert.equal(response.status,200,JSON.stringify(await response.json()));
+    const saved=await api.Attendance.findOne({userId:user._id,date:autoDate}).lean();assert.equal(saved.autoLoggedOut,true);assert.equal(saved.clockOut,'00:00');
+    assert.equal((await send(auto)).status,200);
+    await api.Attendance.deleteOne({_id:saved._id});await api.Receipt.deleteMany({operationId:auto.id});
+  });
   await t.test('non-working day sync does not dereference missing leave and retains approval', async () => {
     let sunday=date;
     while (new Date(sunday+'T12:00:00Z').getUTCDay() !== 0) sunday=new Date(Date.parse(sunday+'T12:00:00Z')-86400000).toISOString().slice(0,10);

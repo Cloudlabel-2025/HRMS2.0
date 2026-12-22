@@ -1,8 +1,8 @@
 # HRMS Windows app — mobile access retired
 
 Mobile access has been disabled by the administrator. Employees should use
-`desktop-release/HRMS-Desktop-Setup-1.4.0.exe`. The existing Windows installer
-and its data are unchanged.
+`desktop-release/HRMS-Desktop-Setup-1.4.3.exe`. The Windows app's local data
+is preserved during upgrades.
 
 `mobile-release/HRMS-Android-Disabled-1.4.1.apk` is a retirement update, not an
 employee app. Its Android application is disabled in the manifest; its fallback
@@ -32,7 +32,7 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.0.exe`.
+- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.3.exe`.
 - Android access is retired; do not distribute previous enabled APKs.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN
@@ -53,6 +53,30 @@ nested admin layouts. It does not load a second interface from a remote website.
   and return the same employee ID/email before local profiles are migrated.
 
 ## Saving and synchronization
+
+Windows 1.4.3 automatically closes locally open attendance at the downloaded
+shift end plus its `autoLogoutAfterShiftEnd` buffer (default six hours). This
+includes overnight shifts. The schedule and timezone are saved with clock-in;
+missing schedules are never guessed. The main process checks every 15 seconds,
+on startup and after system resume, including while the user is signed out.
+It atomically saves the deadline, unfinished work, closed breaks and upload
+queue in SQLite. An existing manual clock-out is preserved.
+
+The app cannot execute while the computer is off or the EXE is closed. On
+reopening it catches up using the deadline, rather than the reopening time.
+Pending automatic clock-outs retry at most once per minute with a valid active
+account; a locked/expired profile must be signed in before uploading. The server
+validates the configured deadline and applies its existing automatic attendance
+and payroll rules. Deploy the matching desktop-sync API before distributing
+this version; older servers reject the new automatic-clock-out field safely.
+
+Windows 1.4.2 keeps the sync dialog open with a persisted success, partial, or
+failure result, upload count, pending count and attempt time. “Last successful
+sync” advances only when all attendance changes have synchronized. Manual Sync
+Now retries blocked attendance using the original operation IDs, oldest date
+first. Invalid timestamps and conflicting server attendance still require
+review; retries never rewrite clock times or discard local work. Blocked rows
+show their queued timestamps and other open server dates to help that review.
 
 | Action | Behavior |
 | --- | --- |
