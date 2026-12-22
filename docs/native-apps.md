@@ -1,22 +1,22 @@
 # HRMS Windows app — mobile access retired
 
-## Windows startup and publisher signing
+## Windows 10 and Windows 11 distribution
 
 Version 1.4.4 handles Windows `listen EACCES`/occupied-port errors with bounded
 loopback-only retries and a readable failure message. It does not change firewall
 or antivirus settings. Devices that deny all local listeners require IT review.
 
-`npm run desktop:build` produces an unsigned test installer. For distribution,
-use `npm run desktop:release`: it requires a Windows publisher certificate via
-secure `WIN_CSC_LINK`/`CSC_LINK` configuration or `HRMS_WINDOWS_CERT_SHA1` for an
-installed certificate, enables executable signing and fails if signing is not
-available. Android keystores are unsuitable. Verify the installer and installed
-EXE with Windows `Get-AuthenticodeSignature` before distributing. A trusted
-signature identifies the publisher; SmartScreen acceptance also depends on
-reputation and each device's policies. Never disable protections to install it.
+`npm run desktop:release` and `npm run desktop:build` both produce the unsigned
+Windows x64 installer. No publisher signing certificate is required to build or
+run it where device policy permits unsigned apps. Windows 10 and Windows 11
+64-bit Intel/AMD PCs are supported by the bundled Electron runtime; 32-bit Windows
+is not supported. See https://github.com/electron/electron#platform-support.
+Version 1.4.5 installs for the current Windows user without elevation. Existing
+SQLite data and saved accounts are retained during upgrades. The installer does
+not change Windows security policy or guarantee acceptance on managed devices.
 
 Mobile access has been disabled by the administrator. Employees should use
-`desktop-release/HRMS-Desktop-Setup-1.4.4.exe`. The Windows app's local data
+`desktop-release/HRMS-Desktop-Setup-1.4.5.exe`. The Windows app's local data
 is preserved during upgrades.
 
 `mobile-release/HRMS-Android-Disabled-1.4.1.apk` is a retirement update, not an
@@ -47,7 +47,7 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows x64 test installer: `desktop-release/HRMS-Desktop-Setup-1.4.4.exe` (unsigned until a Windows publisher certificate is configured).
+- Windows 10/11 x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.5.exe` (unsigned by design; no signing certificate needed).
 - Android access is retired; do not distribute previous enabled APKs.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN

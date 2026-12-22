@@ -23,6 +23,7 @@ extraResources:
     to: interface
 asar: true
 npmRebuild: false
+forceCodeSigning: false
 electronDist: node_modules/electron/dist
 afterPack: desktop/after-pack.cjs
 win:
@@ -30,9 +31,12 @@ win:
     - target: nsis
       arch: [x64]
   signAndEditExecutable: false
+  requestedExecutionLevel: asInvoker
 nsis:
   oneClick: false
   perMachine: false
+  allowElevation: false
+  packElevateHelper: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   deleteAppDataOnUninstall: false
