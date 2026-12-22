@@ -1,6 +1,6 @@
 {
   "name": "hrms-desktop",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "The existing HRMS application with encrypted local SQLite and MongoDB synchronization",
   "author": "Cloudlabel",
   "main": "main.cjs",

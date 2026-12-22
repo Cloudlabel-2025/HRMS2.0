@@ -1,7 +1,22 @@
 # HRMS Windows app — mobile access retired
 
+## Windows startup and publisher signing
+
+Version 1.4.4 handles Windows `listen EACCES`/occupied-port errors with bounded
+loopback-only retries and a readable failure message. It does not change firewall
+or antivirus settings. Devices that deny all local listeners require IT review.
+
+`npm run desktop:build` produces an unsigned test installer. For distribution,
+use `npm run desktop:release`: it requires a Windows publisher certificate via
+secure `WIN_CSC_LINK`/`CSC_LINK` configuration or `HRMS_WINDOWS_CERT_SHA1` for an
+installed certificate, enables executable signing and fails if signing is not
+available. Android keystores are unsuitable. Verify the installer and installed
+EXE with Windows `Get-AuthenticodeSignature` before distributing. A trusted
+signature identifies the publisher; SmartScreen acceptance also depends on
+reputation and each device's policies. Never disable protections to install it.
+
 Mobile access has been disabled by the administrator. Employees should use
-`desktop-release/HRMS-Desktop-Setup-1.4.3.exe`. The Windows app's local data
+`desktop-release/HRMS-Desktop-Setup-1.4.4.exe`. The Windows app's local data
 is preserved during upgrades.
 
 `mobile-release/HRMS-Android-Disabled-1.4.1.apk` is a retirement update, not an
@@ -32,7 +47,7 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.3.exe`.
+- Windows x64 test installer: `desktop-release/HRMS-Desktop-Setup-1.4.4.exe` (unsigned until a Windows publisher certificate is configured).
 - Android access is retired; do not distribute previous enabled APKs.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN

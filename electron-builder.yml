@@ -13,6 +13,7 @@ files:
   - interface-bridge.cjs
   - interface-server.cjs
   - gateway.cjs
+  - loopback.cjs
   - local-next.cjs
   - shared.cjs
   - '!**/node_modules/**'

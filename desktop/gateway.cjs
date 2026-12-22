@@ -1,5 +1,6 @@
 const http = require('node:http');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
+const {listenLoopback}=require('./loopback.cjs');
 
 function same(a, b) { return typeof a === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b)); }
 async function startGateway({ nextPort, bridge }) {
@@ -39,7 +40,7 @@ async function startGateway({ nextPort, bridge }) {
     upstream.on('error', () => { if (!res.headersSent) res.writeHead(503); res.end('The local HRMS interface is starting. Please retry.'); });
     req.pipe(upstream);
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  await listenLoopback(server);
   origin = `http://127.0.0.1:${server.address().port}`;
   return { server, origin, startUrl: `${origin}/__hrms_start/${secret}` };
 }
