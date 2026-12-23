@@ -21,6 +21,7 @@ import { calculateBreakDeduction, getBreakAllowanceForEntry } from '@/lib/attend
 import { isEmployer } from '@/lib/permissions';
 import { notify } from '@/lib/notify';
 import { publishAttendance } from '@/lib/sse';
+import { desktopReplay } from '@/lib/desktop-events';
 
 export async function POST(req) {
   try {
@@ -123,7 +124,9 @@ export async function POST(req) {
     };
 
     if (action === 'in') {
-      const openRecords = await Attendance.find({ userId: user._id, clockIn: { $ne: null }, clockOut: null }).sort({ date: -1 });
+      const replay=desktopReplay.getStore();
+      const replayDate=replay?.userId===String(user._id)?replay.date:null;
+      const openRecords = await Attendance.find({ userId: user._id, ...(replayDate?{date:replayDate}:{}), clockIn: { $ne: null }, clockOut: null }).sort({ date: -1 });
       const openRecord = openRecords[0] || null;
       if (openRecord) {
         if (openRecord.date === today) {
@@ -488,7 +491,9 @@ export async function POST(req) {
       // a night-shift employee clocking out after midnight may belong to a record
       // whose shift-aware date is "yesterday". Prefer the open record, then fall
       // back to the resolved-date record when it is itself open.
-      let outRecord = await Attendance.findOne({ userId: user._id, clockIn: { $ne: null }, clockOut: null }).sort({ date: -1 });
+      const replay=desktopReplay.getStore();
+      const replayDate=replay?.userId===String(user._id)?replay.date:null;
+      let outRecord = await Attendance.findOne({ userId: user._id, ...(replayDate?{date:replayDate}:{}), clockIn: { $ne: null }, clockOut: null }).sort({ date: -1 });
       if (!outRecord && record?.clockIn && !record?.clockOut) {
         outRecord = record;
       }

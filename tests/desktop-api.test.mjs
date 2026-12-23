@@ -52,6 +52,22 @@ test('desktop API uses the actual attendance rules and atomic MongoDB receipts',
     assert.equal((await api.snapshot(new Request('https://hrms.example.invalid/api/desktop/snapshot'))).status, 401);
   });
   const good = operation();
+  await t.test('a completed offline day can replace system absence without changing a newer open session',async()=>{
+    const historical=new Date(Date.parse(date+'T12:00:00Z')-12*86400000).toISOString().slice(0,10);
+    const newer=new Date(Date.parse(historical+'T12:00:00Z')+86400000).toISOString().slice(0,10);
+    const open=await api.Attendance.create({userId:user._id,date:newer,clockIn:'10:00',clockOut:null,status:'present'});
+    await api.Attendance.create({userId:user._id,date:historical,status:'absent',absentSource:'system',absenceReason:'No clock-in'});
+    const op=operation();Object.assign(op.payload,{date:historical,clockInAt:historical+'T04:30:00.000Z',clockOutAt:historical+'T12:30:00.000Z'});
+    const response=await send(op);assert.equal(response.status,200,JSON.stringify(await response.json()));
+    const recovered=await api.Attendance.findOne({userId:user._id,date:historical}).lean();assert.equal(recovered.clockOut,'18:00');assert.notEqual(recovered.status,'absent');
+    assert.equal(recovered.absenceReason,'');assert.equal(recovered.absentSource,null);
+    assert.equal((await api.Attendance.findById(open._id).lean()).clockOut,null);
+    const overlap=operation();Object.assign(overlap.payload,{date:newer,clockInAt:newer+'T04:30:00.000Z',clockOutAt:null});
+    // An unrelated earlier open day still blocks an open upload.
+    const earlier=await api.Attendance.create({userId:user._id,date:new Date(Date.parse(historical+'T12:00:00Z')-86400000).toISOString().slice(0,10),clockIn:'10:00',clockOut:null,status:'present'});
+    overlap.payload.baseUpdatedAt=open.updatedAt.toISOString();assert.equal((await send(overlap)).status,409);
+    await api.Attendance.deleteMany({_id:{$in:[open._id,recovered._id,earlier._id]}});await api.Receipt.deleteMany({operationId:op.id});
+  });
   await t.test('offline automatic clock-out validates the shift deadline and retains automatic payroll semantics',async()=>{
     const auto=operation(),autoDate=new Date(Date.parse(date+'T12:00:00Z')-10*86400000).toISOString().slice(0,10);
     Object.assign(auto.payload,{date:autoDate,clockInAt:autoDate+'T04:30:00.000Z',clockOutAt:autoDate+'T18:30:00.000Z',autoLoggedOut:true});
@@ -164,7 +180,8 @@ test('desktop API uses the actual attendance rules and atomic MongoDB receipts',
   await t.test('valid leave reuses the outer sync transaction when reconciling balances', async () => {
     const policyModel = mongoose.models.LeavePolicy;
     await policyModel.create({ name: 'Desktop test policy', status: 'active', effectiveFrom: new Date('2020-01-01'), isDefault: true, leaveTypeConfigs: [{ code: 'LOP', name: 'Loss of Pay', enabled: true, isPaid: false, annualAllocation: 0 }] });
-    const leaveDate = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+    let leaveDate = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+    while([0,6].includes(new Date(leaveDate+'T12:00:00Z').getUTCDay()))leaveDate=new Date(Date.parse(leaveDate+'T12:00:00Z')+86400000).toISOString().slice(0,10);
     const request = { id: randomUUID(), kind: 'leave', payload: { typeCode: 'LOP', from: leaveDate, to: leaveDate, reason: 'Personal appointment for integration test' } };
     const response = await send(request); assert.equal(response.status, 200, JSON.stringify(await response.json()));
     assert.equal((await send(request)).status, 200);

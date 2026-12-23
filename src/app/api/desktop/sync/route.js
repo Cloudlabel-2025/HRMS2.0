@@ -12,7 +12,7 @@ import { POST as clock } from '@/app/api/attendance/clock/route';
 import { PUT as updateAttendance } from '@/app/api/attendance/route';
 import { POST as leave } from '@/app/api/leave/route';
 import { POST as permission } from '@/app/api/self-service/requests/route';
-import { desktopEvents } from '@/lib/desktop-events';
+import { desktopEvents, desktopReplay } from '@/lib/desktop-events';
 import { publishAttendance } from '@/lib/sse';
 import { closePermissionEarly } from '@/lib/permission-work';
 import { autoClockOutDeadline } from '@/lib/auto-clock-out';
@@ -60,7 +60,7 @@ export async function POST(req) {
     };
     let result;
     const events = [];
-    await desktopEvents.run(events, () => mongoose.connection.transaction(async () => {
+    await desktopEvents.run(events, () => desktopReplay.run({}, () => mongoose.connection.transaction(async () => {
       // A transaction retry must discard events from the rolled-back attempt.
       events.length = 0;
       const saved = await DesktopReceipt.findOne({ userId: user._id, operationId: operation.id }).lean();
@@ -88,9 +88,10 @@ export async function POST(req) {
         // A daily sweep may insert an automatic absent placeholder while the
         // device is offline. It contains no human edit and must not block the
         // subsequently uploaded clock events. Manual/imported rows still conflict.
-        const automaticPlaceholder = day.baseUpdatedAt === null && stored?.absentSource === 'system'
+        const automaticPlaceholder = day.baseUpdatedAt === null && stored?.absentSource === 'system' && stored.status==='absent'
           && !stored.clockIn && !stored.clockOut && !stored.importedPresence?.source
-          && !stored.note && !stored.absenceReason && !stored.workProgress?.length && !stored.breaks?.length;
+          && !stored.note && (!stored.absenceReason || stored.absenceReason==='No clock-in') && !stored.workProgress?.length && !stored.breaks?.length
+          && !['approved','rejected'].includes(stored.leaveOverride?.status);
         if (attendanceVersion(stored) !== day.baseUpdatedAt && !automaticPlaceholder) throw new Rejected('Attendance changed on the server. Keep your local copy and ask an administrator to reconcile it.');
         const previouslyClosed = !!stored?.clockOut;
         if (previouslyClosed) {
@@ -99,8 +100,14 @@ export async function POST(req) {
           const endTime = String(localEnd.getHours()).padStart(2, '0') + ':' + String(localEnd.getMinutes()).padStart(2, '0');
           if (stored.clockOut !== endTime) throw new Rejected('The server clock-out differs. Ask an administrator to reconcile it.');
         }
-        const otherOpen = previouslyClosed ? null : await Attendance.exists({ userId: user._id, date: { $ne: day.date }, clockIn: { $ne: null }, clockOut: null });
-        if (otherOpen) throw new Rejected('Another attendance day is open on the server. Ask an administrator to reconcile it.');
+        const otherOpen = previouslyClosed ? null : await Attendance.findOne({ userId: user._id, date: { $ne: day.date }, clockIn: { $ne: null }, clockOut: null }).sort({date:1}).lean();
+        if (otherOpen) {
+          const endWall=end?await toTzLocal(end):null;
+          const otherStart=new Date(`${otherOpen.date}T${otherOpen.clockIn}:00`);
+          if(!endWall || !Number.isFinite(otherStart.getTime()) || endWall>otherStart)throw new Rejected('Another attendance day is open on the server. Ask an administrator to reconcile it.');
+        }
+        Object.assign(desktopReplay.getStore(),{userId:String(user._id),date:day.date});
+        if(automaticPlaceholder)await Attendance.updateOne({_id:stored._id},{$set:{absenceReason:'',absentSource:null,absentMarkedAt:null}});
         let record = stored;
         if (!record?.clockIn) {
           const opened = await execute(clock, '/api/attendance/clock', { action: 'in', clientTime: day.clockInAt, reason: day.reason });
@@ -150,7 +157,7 @@ export async function POST(req) {
         result = await execute(permission, '/api/self-service/requests', operation.payload);
       }
       await DesktopReceipt.create([{ userId: user._id, operationId: operation.id, digest, result }]);
-    }));
+    })));
     for (const event of events) publishAttendance(event);
     return ok({ operationId: operation.id, result });
   } catch (e) {
