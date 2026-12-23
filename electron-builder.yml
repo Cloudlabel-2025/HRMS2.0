@@ -16,6 +16,9 @@ files:
   - loopback.cjs
   - local-next.cjs
   - shared.cjs
+  - updates.cjs
+  - update-backup.cjs
+  - updater-runtime.cjs
   - '!**/node_modules/**'
   - package.json
 extraResources:
@@ -24,6 +27,9 @@ extraResources:
 asar: true
 npmRebuild: false
 forceCodeSigning: false
+publish:
+  provider: generic
+  url: https://github.com/Cloudlabel-2025/HRMS2.0/releases/latest/download/
 electronDist: node_modules/electron/dist
 afterPack: desktop/after-pack.cjs
 win:
@@ -31,6 +37,7 @@ win:
     - target: nsis
       arch: [x64]
   signAndEditExecutable: false
+  verifyUpdateCodeSignature: false
   requestedExecutionLevel: asInvoker
 nsis:
   oneClick: false

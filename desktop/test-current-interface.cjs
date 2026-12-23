@@ -51,12 +51,18 @@ app.whenReady().then(async () => {
     return {status:200,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify({success:true,data:dataFor(url)}))};
   };
   const bridge = new InterfaceBridge(service,raw);
+  let updateAction='';
+  const update={currentVersion:'1.4.7',phase:'current',message:'HRMS is up to date.'};
+  const status=()=>({...bridge.status(),update});
   local = await startLocalInterface(utilityProcess,path.join(__dirname,'interface'));
   gateway = await startGateway({nextPort:local.port,bridge});
   const win = new BrowserWindow({show:false,width:1440,height:960,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,offscreen:true}});
   testWindow = win;
   win.webContents.on('console-message', event => { if (event.level === 'error') console.error('UI:', event.message); });
-  ipcMain.handle('hrms:action',(_event,action,data) => action === 'sync' ? bridge.mutate(async()=>{await service.sync({retryBlocked:true});bridge.invalidate();return bridge.status();}) : action === 'resolveConflict' ? bridge.mutate(async()=>{await service.resolveConflict(data);bridge.invalidate();return bridge.status();}) : bridge.status());
+  ipcMain.handle('hrms:action',(_event,action,data) => {
+    if(action==='checkUpdate' || action==='installUpdate'){updateAction=action;return status();}
+    return action === 'sync' ? bridge.mutate(async()=>{await service.sync({retryBlocked:true});bridge.invalidate();return status();}) : action === 'resolveConflict' ? bridge.mutate(async()=>{await service.resolveConflict(data);bridge.invalidate();return status();}) : status();
+  });
   const js = source => win.webContents.executeJavaScript(source);
   const wait = async (check,message) => {for(let i=0;i<200;i++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}throw new Error(message);};
   await win.loadURL(gateway.startUrl);
@@ -123,6 +129,17 @@ app.whenReady().then(async () => {
   result.automaticConflictRecovery=true;
   await require('../scripts/sync-dialog-ui-check.cjs')({win,js,wait,screenshot:path.resolve('desktop-release/sync-dialog-preview.png')});
   result.syncDialogLayout=true;
+  await js(`document.querySelector('[data-desktop-sync] button').click()`);
+  await wait(()=>js(`!!document.querySelector('[data-desktop-update]')`),'Update status did not appear');
+  await js(`document.querySelector('[data-desktop-update] button').click()`);
+  await wait(()=>updateAction==='checkUpdate','Check for updates button did not invoke the native updater');
+  update.phase='ready';update.version='1.4.8';update.message='HRMS 1.4.8 is ready.';
+  await wait(()=>js(`document.querySelector('[data-desktop-update] button')?.textContent==='Restart and update'`),'Ready update action did not appear');
+  await js(`window.updateFlushFinished=false;window.addEventListener('hrms-before-sync',event=>event.detail.waitUntil(new Promise(resolve=>setTimeout(()=>{window.updateFlushFinished=true;resolve();},50))),{once:true});document.querySelector('[data-desktop-update] button').click()`);
+  await wait(()=>updateAction==='installUpdate','Restart and update did not invoke the native updater');
+  const assertUpdateFlushed=await js(`window.updateFlushFinished===true`);
+  if(!assertUpdateFlushed)throw Error('Restart and update did not wait for local edits to save');
+  result.updateControls=true;
   fs.writeFileSync(path.resolve('desktop-release/current-interface-test.json'),JSON.stringify(result));console.log(JSON.stringify(result));
   win.destroy();app.quit();
 }).catch(async error=>{console.error(error);if(testWindow&&!testWindow.isDestroyed())console.error(await testWindow.webContents.executeJavaScript("JSON.stringify({path:location.pathname,text:document.body.innerText.slice(0,1400)})"));app.exit(1);});

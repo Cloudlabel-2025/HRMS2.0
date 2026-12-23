@@ -16,6 +16,7 @@ export default function DesktopSyncControl({onRefresh}) {
   const [message, setMessage] = useState('');
   const [messageKind,setMessageKind]=useState('warning');
   const [confirmedRecovery, setConfirmedRecovery] = useState('');
+  const [updateBusy,setUpdateBusy]=useState(false);
   const dialog = useRef(null);
   const automaticClockOuts=useRef(null);
   const refresh=useRef(onRefresh);refresh.current=onRefresh;
@@ -81,10 +82,19 @@ export default function DesktopSyncControl({onRefresh}) {
       try {setStatus(await window.hrms.invoke('status'));} catch {}
     } finally {setBusy(false);setConfirmedRecovery('');}
   };
+  const updateApp=async action=>{
+    setUpdateBusy(true);
+    try{
+      if(action==='installUpdate')await flushLocalWork();
+      setStatus(await window.hrms.invoke(action));
+    }catch(error){setMessage(error.message);setMessageKind('danger');setDetails(true);}
+    finally{setUpdateBusy(false);}
+  };
   return <>
     <div className="d-flex align-items-center gap-2" data-desktop-sync>
       <button className="btn btn-sm btn-outline-secondary" onClick={() => setDetails(true)} title="Local storage and synchronization status">{status.pending || status.dirtyDays ? `${status.pending || status.dirtyDays} pending` : 'Saved locally'}</button>
       <button className="btn btn-sm btn-primary" onClick={sync} disabled={busy}>{busy ? 'Syncing…' : 'Sync Now'}</button>
+      {status.update?.phase==='ready' && <button className="btn btn-sm btn-outline-success" onClick={()=>setDetails(true)}>Update ready</button>}
     </div>
     {showDetails && createPortal(<div className="hrms-sync-overlay" data-sync-overlay onClick={event => { if (event.target === event.currentTarget) setDetails(false); }}>
       <section ref={dialog} className="hrms-sync-dialog" role="dialog" aria-modal="true" aria-labelledby="hrms-sync-title" tabIndex={-1}>
@@ -92,6 +102,11 @@ export default function DesktopSyncControl({onRefresh}) {
       <div className="hrms-sync-body"><p>Attendance and work save on this device. Clock-out or Sync Now uploads them. Leave and permission requests try immediately.</p>
         {busy && <p role="status" aria-live="polite">Saving on this device and checking the server…</p>}
         <p className="text-muted">Other HRMS features use their existing online workflows. Previously downloaded views remain available locally.</p>
+        {status.update && status.update.phase!=='disabled' && <div className="alert alert-info" data-desktop-update role="status" aria-live="polite">
+          <strong>HRMS {status.update.currentVersion}</strong><p className="mb-2">{status.update.message}{status.update.phase==='downloading'?` ${status.update.percent}%`:''}</p>
+          <small className="d-block mb-2">Updates keep saved accounts, pending uploads and recovery copies on this Windows account. An encrypted local backup is made before installation.</small>
+          <button type="button" className="btn btn-sm btn-outline-primary" disabled={updateBusy || busy || ['checking','downloading'].includes(status.update.phase)} onClick={()=>updateApp(status.update.phase==='ready'?'installUpdate':'checkUpdate')}>{updateBusy?'Please wait…':status.update.phase==='ready'?'Restart and update':'Check for updates'}</button>
+        </div>}
         <p>Queued uploads: <strong>{status.pending}</strong> · Days with local changes: <strong>{status.dirtyDays}</strong></p>
         <p>Last successful sync: {status.lastSync ? new Date(status.lastSync).toLocaleString() : 'Not yet synchronized'}</p>
         {status.lastSyncAttempt && <div data-sync-result className={`alert ${status.lastSyncAttempt.status==='success'?'alert-success':status.lastSyncAttempt.status==='running'?'alert-info':'alert-danger'}`} role="status" aria-live="polite">

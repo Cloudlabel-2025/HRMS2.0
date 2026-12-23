@@ -14,8 +14,9 @@
     "desktop:prepare": "node desktop/build.mjs",
     "desktop:interface": "node desktop/prepare-interface.mjs",
     "desktop:dev": "npm run desktop:prepare && npm run desktop:interface && electron desktop",
-    "desktop:build": "node node_modules/electron/install.js && npm run desktop:prepare && npm run desktop:interface && electron-builder --config electron-builder.yml --win nsis",
+    "desktop:build": "node node_modules/electron/install.js && npm run desktop:prepare && npm run desktop:interface && electron-builder --config electron-builder.yml --win nsis --publish never",
     "desktop:release": "npm run desktop:build",
+    "desktop:publish": "node --use-system-ca scripts/publish-desktop-release.mjs --publish",
     "desktop:test": "node --test tests/desktop*.test.cjs tests/desktop*.test.mjs"
   },
   "dependencies": {
@@ -45,6 +46,7 @@
   "devDependencies": {
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
     "mongodb-memory-server": "^12.0.0"
   }

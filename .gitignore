@@ -47,6 +47,7 @@ next-env.d.ts
 # Desktop installers, generated renderer and local databases.
 /desktop-release/
 /desktop/shared.cjs
+/desktop/updater-runtime.cjs
 /desktop/interface/
 /desktop-smoke-result.json
 *.sqlite

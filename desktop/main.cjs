@@ -7,8 +7,11 @@ const { encryptedCodec } = require('./encryption.cjs');
 const { InterfaceBridge } = require('./interface-bridge.cjs');
 const { startGateway } = require('./gateway.cjs');
 const { startLocalInterface } = require('./interface-server.cjs');
+const { DesktopUpdates } = require('./updates.cjs');
+const { backupBeforeUpdate } = require('./update-backup.cjs');
 
-let store, service, window, nextProcess, gateway, attendanceTimer;
+let store, service, window, nextProcess, gateway, attendanceTimer, updateTimer, updateStartup, updates, bridge;
+let quitting=false,quitAllowed=false,restartAfterUpdate=false;
 const smoke = process.argv.includes('--desktop-smoke');
 app.setName('HRMS Desktop');
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -35,7 +38,9 @@ else {
       return { status: reply.status, json };
     };
     service = new DesktopService({ store, transport, resetSession: () => remoteSession.clearStorageData({ storages: ['cookies'] }) });
-    const bridge = new InterfaceBridge(service, rawTransport);
+    bridge = new InterfaceBridge(service, rawTransport);
+    updates=new DesktopUpdates({updater:app.isPackaged && !smoke?require('./updater-runtime.cjs').autoUpdater:null,version:app.getVersion(),enabled:app.isPackaged && !smoke});
+    const status=()=>({...bridge.status(),update:updates.status()});
     // Main-process checks survive idle sign-out and renderer throttling. Work
     // for locked profiles is saved without unlocking or borrowing a session.
     let ticking=false,lastAutomaticRetry=0,lastConflictCheck='';
@@ -63,6 +68,8 @@ else {
     window = new BrowserWindow({ width: 1440, height: 960, minWidth: 1000, minHeight: 700, show: false, title: 'HRMS', backgroundColor: '#f1f5f9',
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
     Menu.setApplicationMenu(null);
+    // Keep the renderer alive until edited worksheet fields have saved locally.
+    window.on('close',event=>{if(!quitAllowed){event.preventDefault();app.quit();}});
     const trusted = url => { try { return new URL(url).origin === gateway.origin; } catch { return false; } };
     window.webContents.on('will-navigate', (event, url) => { if (!trusted(url)) { event.preventDefault(); if (url.startsWith('https://')) void shell.openExternal(url); } });
     window.webContents.setWindowOpenHandler(({ url }) => {
@@ -74,10 +81,13 @@ else {
     window.webContents.session.on('will-download', (_event, item) => item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), path.basename(item.getFilename())) }));
     ipcMain.handle('hrms:action', async (event, action, data) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !trusted(event.senderFrame.url)) throw new Error('Invalid desktop request');
-      if (action === 'status' || action === 'state') return bridge.status();
+      if (action === 'status' || action === 'state') return status();
+      if (action === 'checkUpdate') { await updates.check(); return status(); }
+      if (action === 'installUpdate') { if(!updates.ready())throw Error('No downloaded update is ready.');restartAfterUpdate=true;setImmediate(()=>app.quit());return status(); }
+      if(quitting)throw Error('HRMS is saving before closing. Please wait.');
       if (action === 'sync') return bridge.mutate(async () => { await service.sync({retryBlocked:true}); bridge.invalidate(); return bridge.status(); });
       if (action === 'resolveConflict') return bridge.mutate(async () => { await service.resolveConflict(data); bridge.invalidate(); return bridge.status(); });
-      if (action === 'retryRequests') return bridge.mutate(async () => { lastConflictCheck='';await service.sync({ requestsOnly: true }); return bridge.status(); });
+      if (action === 'retryRequests') { void updates.check();return bridge.mutate(async () => { lastConflictCheck='';await service.sync({ requestsOnly: true }); return status(); }); }
       throw new Error('Unsupported desktop action');
     });
     ipcMain.handle('hrms:export', async event => {
@@ -89,6 +99,10 @@ else {
     });
     window.once('ready-to-show', () => { if (!smoke) window.show(); });
     await window.loadURL(gateway.startUrl);
+    if(!smoke && app.isPackaged){
+      updateStartup=setTimeout(()=>void updates.check(),20000);
+      updateTimer=setInterval(()=>void updates.check(),6*60*60*1000);
+    }
     if (smoke) {
       let result;
       for (let attempt = 0; attempt < 100; attempt++) {
@@ -103,4 +117,33 @@ else {
   }).catch(error => { console.error('HRMS Desktop:', error.message); if (!smoke) dialog.showErrorBox('HRMS could not start', error.message); app.exit(1); });
 }
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { clearInterval(attendanceTimer); if (gateway) gateway.server.close(); if (nextProcess) nextProcess.kill(); if (store) { service?.applyAutomaticClockOuts(); store.close(); store = null; } });
+app.on('before-quit', event => {
+  if(quitAllowed)return;
+  event.preventDefault();if(quitting)return;quitting=true;
+  if(window && !window.isDestroyed())window.setEnabled(false);
+  void (async()=>{
+    let installVersion=null;
+    if(window && !window.isDestroyed() && !window.webContents.isDestroyed()){
+      let timeout;
+      try {
+        await Promise.race([window.webContents.executeJavaScript(`(async()=>{const waits=[];document.activeElement?.blur();window.dispatchEvent(new CustomEvent('hrms-before-sync',{detail:{waitUntil:promise=>waits.push(promise)}}));await Promise.all(waits);})()`),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Saving local edits took too long. Please save your worksheet and try closing again.')),20000);})]);
+      }finally{clearTimeout(timeout);}
+    }
+    // Drain sync and local writes before backing up and closing SQLite. No
+    // online request is needed and no outbox item is removed by an update.
+    if(bridge && store)await bridge.mutate(async()=>{
+      service.applyAutomaticClockOuts();
+      installVersion=updates?.ready()?updates.status().version:null;
+      if(installVersion)await backupBeforeUpdate({store,userData:app.getPath('userData'),fromVersion:app.getVersion(),toVersion:installVersion});
+      clearInterval(attendanceTimer);clearInterval(updateTimer);clearTimeout(updateStartup);
+      if(gateway){gateway.server.close();gateway.server.closeAllConnections();}
+      if(nextProcess)nextProcess.kill();
+      store.close();store=null;
+    });
+    quitAllowed=true;
+    if(installVersion && updates?.ready())updates.install(restartAfterUpdate);
+    // Also finish quitting if Windows could not start the installer. The cached
+    // update can be retried later, with the database and backup still intact.
+    setImmediate(()=>app.quit());
+  })().catch(error=>{quitting=false;if(window && !window.isDestroyed())window.setEnabled(true);console.error('HRMS could not close safely:',error.message);if(!smoke)dialog.showErrorBox('HRMS kept your local data open',`HRMS could not finish saving and closing. Any update was postponed. ${error.message}`);else app.exit(1);});
+});

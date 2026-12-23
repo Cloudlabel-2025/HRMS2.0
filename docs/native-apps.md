@@ -1,5 +1,44 @@
 # HRMS Windows app — mobile access retired
 
+## Automatic Windows updates (1.4.7)
+
+Versions through 1.4.6 need one manual upgrade to
+`desktop-release/HRMS-Desktop-Setup-1.4.7.exe`. Close HRMS and install over it
+using the same Windows account; do not uninstall or clear AppData. The stable
+app ID, product name, per-user installer and encrypted database/key paths are
+unchanged. Future releases download automatically after startup and every six
+hours from the public Cloudlabel-2025/HRMS2.0 GitHub Releases feed. Employee PCs
+need no GitHub account/token and update traffic does not use Vercel or MongoDB.
+
+Downloads never restart an active work session. A verified downloaded update
+installs when HRMS closes, or through **Saved locally / pending → Restart and
+update**. Closing first flushes edited worksheet fields, drains in-flight local
+writes and sync, applies due automatic clock-outs, and backs up every account's
+SQLite records/outbox together with the Windows-protected storage key under
+`%APPDATA%/HRMS Desktop/update-backups/`. SQLite's backup API includes WAL data;
+the backup is integrity checked before the database closes. A failed save or
+backup blocks installation and keeps HRMS open. Pending work does not have to
+sync before updating. Recovery copies and immutable operation IDs are retained.
+
+Offline/download errors leave the existing app usable and retry on a later
+check/startup. The sync dialog shows the version, update progress, errors and
+**Check for updates**. Only stable newer releases are accepted; installer SHA-512
+checksums are verified by electron-updater. Windows binaries remain unsigned as
+requested and managed Windows policies may still restrict installation.
+
+Maintainers: increment `desktop/package.json`, run `npm run desktop:build`, run
+the tests/package audit, commit and push the release code, then run
+`npm run desktop:publish`. The publisher validates installer metadata/hashes,
+creates a draft `v<version>` GitHub Release at the current commit, uploads the
+EXE, blockmap, SHA-256 file and `latest.yml`, and only then publishes it as the
+latest release. Incomplete uploads remain drafts. Already public versions are
+immutable; publish a higher version for fixes. Publishing requires the
+Cloudlabel-2025 maintainer credential; none is embedded in employee apps.
+
+Test the real bundled downloader without installing anything:
+`electron desktop/test-updates.cjs`. It uses a temporary profile and synthetic
+HTTP feed, verifies the downloaded bytes/cache, and rejects a damaged update.
+
 ## Automatic pending-attendance recovery (1.4.6)
 
 The EXE checks blocked attendance once after sign-in and again on a changed
@@ -34,7 +73,7 @@ SQLite data and saved accounts are retained during upgrades. The installer does
 not change Windows security policy or guarantee acceptance on managed devices.
 
 Mobile access has been disabled by the administrator. Employees should use
-`desktop-release/HRMS-Desktop-Setup-1.4.6.exe`. The Windows app's local data
+`desktop-release/HRMS-Desktop-Setup-1.4.7.exe`. The Windows app's local data
 is preserved during upgrades.
 
 `mobile-release/HRMS-Android-Disabled-1.4.1.apk` is a retirement update, not an
@@ -65,7 +104,7 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows 10/11 x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.6.exe` (unsigned by design; no signing certificate needed).
+- Windows 10/11 x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.7.exe` (unsigned by design; no signing certificate needed).
 - Android access is retired; do not distribute previous enabled APKs.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN
