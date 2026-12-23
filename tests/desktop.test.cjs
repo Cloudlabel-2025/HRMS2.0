@@ -197,6 +197,47 @@ test('two devices can adopt server attendance without losing their different loc
   }
 });
 
+test('automatic recovery archives impossible legacy times when all work is already online',async t=>{
+  const f=fixture(t);await f.login();f.service.clockIn();f.service.updateWork({taskDetails:'Already saved work'});const owner=f.service.owner;
+  const day=f.store.get(owner,'day:2026-12-18');day.clockOutAt='2026-12-21T04:30:00Z';f.service.saveDay(day);f.service.queueDays();const upload=f.store.pending(owner)[0];f.store.failed(owner,upload.id,'Invalid device clock times',true);
+  f.snapshot.attendance=[{date:day.date,clockIn:'10:00',clockOut:'00:00',updatedAt:'2026-12-21T05:00:00Z',workProgress:structuredClone(day.workProgress),breaks:[]}];
+  f.time('2026-12-21T06:00:00Z');await f.service.sync();
+  const state=f.service.state();assert.equal(state.pending.length,0);assert.equal(state.lastSyncAttempt.recovered,1);assert.equal(state.lastSyncAttempt.status,'success');assert.equal(state.recoveryCopies[0].automatic,true);assert.equal(state.recoveryCopies[0].localDay.clockOutAt,day.clockOutAt);assert.equal(state.recoveryCopies[0].uploads[0].id,upload.id);
+  assert.equal(f.calls.filter(call=>call.url.endsWith('/api/desktop/sync')).length,0,'Recovery does not rewrite server attendance');
+  f.restart();f.service.unlock({pin:'123456'});assert.equal(f.service.state().recoveryCopies.length,1);
+});
+
+test('automatic recovery refuses missing task text, notes, break edits and valid manual time conflicts',async t=>{
+  for(const difference of ['task','note','break','clock','unknownRow']){
+    const f=fixture(t);await f.login();f.service.clockIn();f.service.updateWork({taskDetails:'Saved task'});const owner=f.service.owner,day=f.store.get(owner,'day:2026-12-18');day.clockOutAt='2026-12-18T12:30:00Z';
+    f.snapshot.attendance=[{date:day.date,clockIn:'10:00',clockOut:difference==='clock'?'19:00':'18:00',updatedAt:'2026-12-18T13:00:00Z',workProgress:structuredClone(day.workProgress),breaks:[],note:''}];
+    if(difference==='task')day.workProgress[0].taskDetails='Unsent local task';if(difference==='note')day.note='Unsent note';if(difference==='break')day.breaks=[{type:'lunch',start:'13:00',end:'14:00'}];
+    if(difference==='unknownRow')day.workProgress.push({type:'legacy',taskDetails:'Unsent work',startTime:'11:00'});
+    f.service.saveDay(day);f.service.queueDays();f.store.failed(owner,f.store.pending(owner)[0].id,'Attendance changed on the server',true);
+    await f.service.sync();assert.equal(f.store.pending(owner).length,1,difference);assert.equal(f.store.list(owner,'recovery:').length,0,difference);assert.ok(f.store.get(owner,'day:'+day.date));
+  }
+});
+
+test('the first rejected upload automatically recovers when a newer closed server copy contains its work',async t=>{
+  const f=fixture(t);await f.login();f.service.clockIn();f.service.updateWork({taskDetails:'Already online'});const day=f.store.get(f.service.owner,'day:2026-12-18');
+  f.snapshot.attendance=[{date:day.date,clockIn:'10:00',clockOut:'18:00',updatedAt:'2026-12-18T13:00:00Z',workProgress:structuredClone(day.workProgress),breaks:[]}];
+  f.block();await f.service.sync();const state=f.service.state();assert.equal(state.pending.length,0);assert.equal(state.lastSyncAttempt.recovered,1);assert.equal(state.lastSyncAttempt.status,'success');assert.equal(state.lastError,'');assert.equal(state.recoveryCopies.length,1);
+});
+
+test('automatic recovery preserves duplicate local tasks and stops on archive failure or a local edit during refresh',async t=>{
+  for(const problem of ['duplicate','disk','edit','identity','offline']){
+    const f=fixture(t);await f.login();f.service.clockIn();const owner=f.service.owner,day=f.store.get(owner,'day:2026-12-18');
+    f.snapshot.attendance=[{date:day.date,clockIn:'10:00',clockOut:'18:00',updatedAt:'2026-12-18T13:00:00Z',workProgress:structuredClone(day.workProgress),breaks:[]}];
+    if(problem==='duplicate'){day.workProgress.push(structuredClone(day.workProgress[0]));f.service.saveDay(day);}
+    f.service.queueDays();f.store.failed(owner,f.store.pending(owner)[0].id,'Attendance changed on the server',true);
+    if(problem==='disk'){const put=f.store.put.bind(f.store);f.store.put=(owner,key,value)=>{if(key.startsWith('recovery:'))throw Error('Disk full');return put(owner,key,value);};}
+    if(problem==='identity')f.snapshot.user={...f.user,_id:'507f1f77bcf86cd799439099'};
+    if(problem==='offline')f.offline(true);
+    if(problem==='edit'){const transport=f.service.transport;f.service.transport=async(url,options)=>{if(url.endsWith('/api/desktop/snapshot'))f.service.updateWork({taskDetails:'Edited while refreshing'});return transport(url,options);};}
+    await f.service.sync();assert.equal(f.store.pending(owner).length,1,problem);assert.equal(f.store.list(owner,'recovery:').length,0,problem);assert.ok(f.store.get(owner,'day:'+day.date));
+  }
+});
+
 test('conflict recovery rejects stale server/local versions, another account and offline recovery', async t => {
   const f=fixture(t);await f.login();f.service.clockIn();f.block();await f.service.sync();
   const owner=f.service.owner,row=f.store.pending(owner)[0],revision=f.service.activeDay().revision;

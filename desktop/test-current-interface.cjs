@@ -113,6 +113,14 @@ app.whenReady().then(async () => {
   await wait(()=>store.pending(service.owner).length===0&&service.state().recoveryCopies.length===1,'Recovery did not preserve the device copy');
   await wait(()=>js(`!!document.querySelector('[data-desktop-sync]')&&!document.querySelector('[data-sync-overlay]')`),'Recovery did not refresh the interface');
   result.conflictRecovery=true;
+  service.saveDay({...recoveryDay});service.queueDays();
+  const automaticUpload=store.pending(service.owner)[0];store.failed(service.owner,automaticUpload.id,'Attendance changed on the server',true);
+  snapshot.attendance=[{date:today,clockIn:service.wall(recoveryDay.clockInAt).time,clockOut:service.wall(recoveryDay.clockOutAt).time,updatedAt:new Date().toISOString(),workProgress:structuredClone(recoveryDay.workProgress),breaks:structuredClone(recoveryDay.breaks),note:recoveryDay.note || ''}];
+  await require('../scripts/click-modal-sync.cjs')({win,js,wait});
+  await wait(()=>store.pending(service.owner).length===0 && service.state().recoveryCopies.length===2,'Automatic recovery did not preserve the local copy and clear its stale upload');
+  await wait(()=>js(`document.querySelector('[data-sync-result]')?.textContent.includes('1 automatically reconciled')`),'Automatic recovery result was not shown');
+  await js(`document.querySelector('[data-sync-overlay] [aria-label="Close"]').click()`);
+  result.automaticConflictRecovery=true;
   await require('../scripts/sync-dialog-ui-check.cjs')({win,js,wait,screenshot:path.resolve('desktop-release/sync-dialog-preview.png')});
   result.syncDialogLayout=true;
   fs.writeFileSync(path.resolve('desktop-release/current-interface-test.json'),JSON.stringify(result));console.log(JSON.stringify(result));

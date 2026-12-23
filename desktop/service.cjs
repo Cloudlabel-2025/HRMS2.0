@@ -235,6 +235,57 @@ class DesktopService {
     });
     this.lastError='';return this.state();
   }
+  async recoverCoveredAttendance() {
+    const owner=this.owner,account=this.account();
+    const candidates=this.store.pending(owner).filter(row=>row.kind==='attendance' && row.status==='blocked' && /Invalid device clock times|attendance changed|clock.in differs|clock.out differs|already closed|Another attendance day is open/i.test(row.error));
+    if(!candidates.length)return [];
+    const revisions=new Map(candidates.map(row=>[row.meta.date,this.store.get(owner,'day:'+row.meta.date)?.revision]));
+    const snapshot=await this.request('/api/desktop/snapshot');
+    if(this.owner!==owner || String(snapshot.user?._id)!==String(account.user._id || account.user.id))throw new Error('Sign in to the same employee before recovering attendance.');
+    const recovered=[];
+    for(const date of new Set(candidates.map(row=>row.meta.date))) {
+      const day=this.store.get(owner,'day:'+date),server=snapshot.attendance?.find(row=>row.date===date);
+      if(!day || day.revision!==revisions.get(date) || !server?.clockIn || !server.clockOut || !Number.isFinite(Date.parse(server.updatedAt)))continue;
+      const validTime=value=>/^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+      if(!validTime(server.clockIn) || !validTime(server.clockOut))continue;
+      if(!Number.isFinite(Date.parse(day.clockInAt)) || this.wall(day.clockInAt).time!==server.clockIn)continue;
+      if(day.clockOutAt) {
+        const duration=Date.parse(day.clockOutAt)-Date.parse(day.clockInAt);
+        if(!Number.isFinite(duration))continue;
+        // Different valid manual clock-outs need review. An automatic deadline
+        // or impossible legacy session may yield to an existing closed record.
+        if(this.wall(day.clockOutAt).time!==server.clockOut && !day.autoLoggedOut && duration>=0 && duration<=36*3600000)continue;
+      }
+      if((day.note || '')!==(server.note || '') || day.permissionEnd)continue;
+      // Every local task must already exist online. End times/status can differ
+      // after an authoritative clock-out; original rows remain in the archive.
+      const key=row=>JSON.stringify([row.type || 'task',row.taskDetails || '',row.startTime,row.remarks || '']);
+      const available=(server.workProgress || []).filter(row=>row.type==='task').map(key);
+      let covered=true;
+      for(const row of day.workProgress || []) {
+        if(row.type!=='task') {
+          const breakEntry=(day.breaks || []).find(item=>item.type===row.type && item.start===row.startTime && (item.end || null)===(row.endTime || null));
+          if(!breakEntry || row.type==='permission' || row.remarks){covered=false;break;}
+          continue;
+        }
+        const index=available.indexOf(key(row));if(index<0){covered=false;break;}available.splice(index,1);
+      }
+      const breakKey=row=>JSON.stringify([row.type,row.start,row.end || null]);
+      const serverBreaks=(server.breaks || []).map(breakKey);
+      for(const row of day.breaks || []){const index=serverBreaks.indexOf(breakKey(row));if(index<0){covered=false;break;}serverBreaks.splice(index,1);}
+      if(!covered)continue;
+      const id=randomUUID();
+      this.store.transaction(()=>{
+        const uploads=this.store.pending(owner).filter(row=>row.kind==='attendance' && row.meta.date===date);
+        this.store.put(owner,'recovery:'+id,{id,date,savedAt:this.clock().toISOString(),automatic:true,reason:'Server attendance is closed and already contains all local task text, remarks, notes and break times',localDay:clone(day),uploads:clone(uploads),serverRecord:clone(server)});
+        this.store.put(owner,'snapshot',snapshot);
+        for(const row of uploads)this.store.finish(owner,row.id,{resolution:'automatically_reconciled',recoveryId:id});
+        this.store.removePrefix(owner,'day:'+date);
+        recovered.push(...uploads.map(row=>({id:row.id,kind:row.kind,date,status:'recovered',recoveryId:id})));
+      });
+    }
+    if(!recovered.length)this.store.put(owner,'snapshot',snapshot);return recovered;
+  }
   clockIn({ reason = '', clientTime } = {}) {
     const { user } = this.account();
     if (user.role === 'super_admin') throw new Error('Employer accounts do not track attendance.');
@@ -346,7 +397,7 @@ class DesktopService {
     const account = this.account();
     if (this.syncing) return this.state();
     const owner=this.owner,attemptKey=requestsOnly?'lastRequestSyncAttempt':'lastSyncAttempt';
-    const attempt={startedAt:this.clock().toISOString(),finishedAt:null,status:'running',uploaded:0,remaining:0,items:[],message:'Syncing with the server…'};
+    const attempt={startedAt:this.clock().toISOString(),finishedAt:null,status:'running',uploaded:0,recovered:0,remaining:0,items:[],message:'Syncing with the server…'};
     this.store.put(owner,attemptKey,attempt);
     this.syncing = true; this.lastError = '';
     try {
@@ -355,6 +406,7 @@ class DesktopService {
       const session = await this.request('/api/auth/me');
       const remote = session.user || session;
       if (String(remote._id || remote.id) !== String(account.user._id || account.user.id)) throw new Error('Sign in to the same employee account before syncing.');
+      if(!requestsOnly){const recovered=await this.recoverCoveredAttendance();attempt.items.push(...recovered);attempt.recovered+=recovered.length;attempt.conflictCheckCompleted=true;}
       if (!requestsOnly) this.store.transaction(() => this.queueDays());
       let failed = false;
       const attempted = new Set();
@@ -387,7 +439,12 @@ class DesktopService {
           });
         } catch (e) {
           const blocked = [400, 403, 404, 409, 422].includes(e.status);
-          this.store.failed(this.owner, row.id, e.message, blocked); failed = true; this.lastError = e.message;
+          this.store.failed(this.owner, row.id, e.message, blocked);
+          if(blocked && row.kind==='attendance' && !requestsOnly) {
+            const recovered=await this.recoverCoveredAttendance();attempt.items.push(...recovered);attempt.recovered+=recovered.length;
+            if(recovered.some(item=>item.id===row.id)){this.store.put(owner,attemptKey,attempt);continue;}
+          }
+          failed = true; this.lastError = e.message;
           attempt.items.push({id:row.id,kind:row.kind,date:row.meta?.date||null,status:blocked?'blocked':'failed',error:e.message});
           this.store.put(owner,attemptKey,attempt);
           if (!blocked) break;
@@ -410,9 +467,10 @@ class DesktopService {
       attempt.remaining=this.store.pending(owner).filter(row=>!requestsOnly || row.kind!=='attendance').length;
       const dirty=!requestsOnly && this.store.list(owner,'day:').some(row=>row.value.dirty);
       const incomplete=!!this.lastError || attempt.remaining>0 || dirty;
-      attempt.status=incomplete?(attempt.uploaded?'partial':'failed'):'success';
-      attempt.message=incomplete?`${attempt.uploaded} upload(s) completed; ${attempt.remaining} still pending. ${this.lastError || 'Local changes remain on this device.'}`
-        :attempt.uploaded?`Successfully synced ${attempt.uploaded} upload(s).`:'Sync completed successfully. No pending changes.';
+      attempt.status=incomplete?(attempt.uploaded || attempt.recovered?'partial':'failed'):'success';
+      const summary=`${attempt.uploaded} upload(s) completed; ${attempt.recovered} automatically reconciled with recovery copies.`;
+      attempt.message=incomplete?`${summary} ${attempt.remaining} still pending. ${this.lastError || 'Local changes remain on this device.'}`
+        :`${summary} No pending changes.`;
       this.store.put(owner,attemptKey,attempt);
       if(!requestsOnly && attempt.status==='success')this.store.put(owner,'lastSync',attempt.finishedAt);
     }

@@ -38,14 +38,17 @@ else {
     const bridge = new InterfaceBridge(service, rawTransport);
     // Main-process checks survive idle sign-out and renderer throttling. Work
     // for locked profiles is saved without unlocking or borrowing a session.
-    let ticking=false,lastAutomaticRetry=0;
+    let ticking=false,lastAutomaticRetry=0,lastConflictCheck='';
     const attendanceTick=async()=>{
       if(ticking || !store)return;ticking=true;
       try {
         await bridge.mutate(async()=>{
           if(service.applyAutomaticClockOuts())bridge.invalidate();
-          if(service.owner && Date.now()-lastAutomaticRetry>=60000 && store.list(service.owner,'day:').some(row=>row.value.autoLoggedOut && row.value.dirty && !store.pending(service.owner).some(upload=>upload.kind==='attendance' && upload.meta.date===row.value.date && upload.status==='blocked'))) {
-            lastAutomaticRetry=Date.now();await service.sync();bridge.invalidate();
+          const blocked=service.owner?store.pending(service.owner).filter(row=>row.kind==='attendance' && row.status==='blocked'):[];
+          const conflictKey=service.owner+'|'+blocked.map(row=>row.id+':'+store.get(service.owner,'day:'+row.meta.date)?.revision).join(',');
+          const checkConflicts=blocked.length>0 && conflictKey!==lastConflictCheck;
+          if(service.owner && Date.now()-lastAutomaticRetry>=60000 && (checkConflicts || store.list(service.owner,'day:').some(row=>row.value.autoLoggedOut && row.value.dirty && !blocked.some(upload=>upload.meta.date===row.value.date)))) {
+            lastAutomaticRetry=Date.now();const result=await service.sync();if(checkConflicts && result.lastSyncAttempt?.conflictCheckCompleted)lastConflictCheck=conflictKey;bridge.invalidate();
           }
         });
       } catch(error) { service.lastError=error.message; }
@@ -74,7 +77,7 @@ else {
       if (action === 'status' || action === 'state') return bridge.status();
       if (action === 'sync') return bridge.mutate(async () => { await service.sync({retryBlocked:true}); bridge.invalidate(); return bridge.status(); });
       if (action === 'resolveConflict') return bridge.mutate(async () => { await service.resolveConflict(data); bridge.invalidate(); return bridge.status(); });
-      if (action === 'retryRequests') return bridge.mutate(async () => { await service.sync({ requestsOnly: true }); return bridge.status(); });
+      if (action === 'retryRequests') return bridge.mutate(async () => { lastConflictCheck='';await service.sync({ requestsOnly: true }); return bridge.status(); });
       throw new Error('Unsupported desktop action');
     });
     ipcMain.handle('hrms:export', async event => {

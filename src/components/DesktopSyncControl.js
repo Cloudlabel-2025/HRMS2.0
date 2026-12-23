@@ -47,8 +47,9 @@ export default function DesktopSyncControl({onRefresh}) {
     if (!window.hrms) return;
     const update = () => window.hrms.invoke('status').then(result=>{
       setStatus(result);
-      if(!result.locked && automaticClockOuts.current!==null && result.automaticClockOuts!==automaticClockOuts.current)refresh.current?.();
-      automaticClockOuts.current=result.locked?null:result.automaticClockOuts;
+      const signature=JSON.stringify([result.automaticClockOuts,result.recoveryCount]);
+      if(!result.locked && automaticClockOuts.current!==null && signature!==automaticClockOuts.current)refresh.current?.();
+      automaticClockOuts.current=result.locked?null:signature;
     }).catch(() => {});
     update();
     const interval = setInterval(update, 5000); // IPC / SQLite only: no cloud polling.
@@ -99,7 +100,7 @@ export default function DesktopSyncControl({onRefresh}) {
           <small>Attempt: {new Date(status.lastSyncAttempt.finishedAt || status.lastSyncAttempt.startedAt).toLocaleString()}</small>
         </div>}
         {(message || status.lastError) && <div className={`alert alert-${message?messageKind:'warning'}`} role="alert">{message || status.lastError}</div>}
-        {status.recoveryCount>0 && <div className="alert alert-info">{status.recoveryCount} device recovery copy/copies saved. Export local backup to review the original work. Recovery work is not automatically submitted online.</div>}
+        {status.recoveryCount>0 && <div className="alert alert-info">{status.recoveryCount} recovery copy/copies preserve the original local records. Automatic recovery keeps server attendance when all local task text is already saved online. Other archived work may still need review. Export local backup to view the copies.</div>}
         {status.conflicts?.map(row => <div className="alert alert-warning" key={row.id} data-attendance-conflict={row.id}>
           <strong>{row.kind}{row.payload?.date?` · ${row.payload.date}`:''}</strong><p className="mb-2">{row.error}</p>
           {row.kind==='attendance' && <>

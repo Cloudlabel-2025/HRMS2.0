@@ -1,5 +1,23 @@
 # HRMS Windows app — mobile access retired
 
+## Automatic pending-attendance recovery (1.4.6)
+
+The EXE checks blocked attendance once after sign-in and again on a changed
+local revision, reconnection or Sync Now. It can adopt a closed server day when
+clock-in agrees and all local task text, remarks, notes and break times already
+exist on the server. It accepts matching clock-outs, server closure of an open
+local copy, an automatic deadline superseded by a saved server clock-out, and
+impossible legacy session durations. Different valid manual clock-out times,
+missing local work, changed notes/breaks, permissions and identity mismatches
+stay blocked for review.
+
+Recovery atomically archives the complete original day and immutable upload
+operations before adopting the server record. These copies survive restart and
+are included in Export local backup. It never overwrites central attendance or
+silently submits archived work. Sync results distinguish uploads from automatic
+reconciliation. Background checks stop after an unresolved conflict until local
+changes, a new connection or an explicit sync, avoiding continual cloud polling.
+
 ## Windows 10 and Windows 11 distribution
 
 Version 1.4.4 handles Windows `listen EACCES`/occupied-port errors with bounded
@@ -16,7 +34,7 @@ SQLite data and saved accounts are retained during upgrades. The installer does
 not change Windows security policy or guarantee acceptance on managed devices.
 
 Mobile access has been disabled by the administrator. Employees should use
-`desktop-release/HRMS-Desktop-Setup-1.4.5.exe`. The Windows app's local data
+`desktop-release/HRMS-Desktop-Setup-1.4.6.exe`. The Windows app's local data
 is preserved during upgrades.
 
 `mobile-release/HRMS-Android-Disabled-1.4.1.apk` is a retirement update, not an
@@ -47,7 +65,7 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows 10/11 x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.5.exe` (unsigned by design; no signing certificate needed).
+- Windows 10/11 x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.6.exe` (unsigned by design; no signing certificate needed).
 - Android access is retired; do not distribute previous enabled APKs.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN
