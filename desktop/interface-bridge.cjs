@@ -102,13 +102,15 @@ class InterfaceBridge {
     for (const { value: day } of this.store.list(this.service.owner, 'day:')) rows.set(day.date, this.record(day));
     return [...rows.values()].sort((a,b) => b.date.localeCompare(a.date));
   }
-  adopt(date) {
+  adopt(date, { allowClosed = false } = {}) {
     const existing = this.store.get(this.service.owner, 'day:' + date);
     if (existing) return existing;
     const record = this.service.getSnapshot().attendance?.find(row => row.date === date);
-    if (!record?.clockIn || record.clockOut) return null;
-    const instant = wallInstant(record.date, record.clockIn, this.service.getSnapshot().settings?.timezone || 'Asia/Kolkata');
-    const day = { date, clockInAt: instant, clockOutAt: null, reason: '', baseUpdatedAt: record.updatedAt ? new Date(record.updatedAt).toISOString() : null,
+    if (!record?.clockIn || (record.clockOut && !allowClosed)) return null;
+    const timezone = this.service.getSnapshot().settings?.timezone || 'Asia/Kolkata';
+    const instant = wallInstant(record.date, record.clockIn, timezone);
+    const endDate = record.clockOut && record.clockOut < record.clockIn ? new Date(Date.parse(record.date+'T00:00:00Z')+86400000).toISOString().slice(0,10) : record.date;
+    const day = { date, clockInAt: instant, clockOutAt: record.clockOut ? wallInstant(endDate, record.clockOut, timezone) : null, reason: '', baseUpdatedAt: record.updatedAt ? new Date(record.updatedAt).toISOString() : null,
       workProgress: plain(record.workProgress || []), breaks: plain(record.breaks || []), note: record.note || '', revision: record.timelineRevision || 0, dirty: false, uiRecord: record };
     this.store.put(this.service.owner, 'day:' + date, day); return day;
   }
@@ -178,12 +180,15 @@ class InterfaceBridge {
           alreadyClockedIn, desktopPending: day.dirty, syncError: this.service.lastError || undefined });
       }
       if (own && pathname === '/api/attendance' && method === 'PUT' && !data?.recordId && !data?.attendanceId && !data?.action) {
-        const day = this.store.get(this.service.owner, 'day:' + data?.date) || this.adopt(data?.date);
+        const day = this.store.get(this.service.owner, 'day:' + data?.date) || this.adopt(data?.date, { allowClosed: true });
         if (day) {
           const editsTimeline = 'workProgress' in data || 'breaks' in data;
           const timelineRevision = day.timelineRevision ?? day.revision ?? 0;
           if (editsTimeline && (data.timelineRevision ?? 0) !== timelineRevision) fail('Attendance was updated elsewhere. Reload the latest record and try again.', 409);
-          if (day.clockOutAt && !day.dirty) fail('This synchronized day is closed. Make corrections through the existing online approval workflow.', 409);
+          // A closed attendance day still permits the existing worksheet edits.
+          // Save them locally with the last acknowledged server version; sync
+          // checks that version and preserves concurrent central corrections.
+          if (day.clockOutAt) day.closedWorksheetEdit = true;
           for (const key of ['workProgress','breaks','note']) if (key in data) day[key] = plain(data[key]);
           day.timelineRevision = timelineRevision + (editsTimeline ? 1 : 0);
           this.service.saveDay(day); return response(this.record(day));

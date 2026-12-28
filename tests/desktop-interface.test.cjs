@@ -91,6 +91,48 @@ test('the current attendance API saves worksheet rows in SQLite without cloud ca
   assert.equal(operation.payload.workProgress[0].carriedForward, false); assert.ok(operation.payload.clockOutAt);
 });
 
+test('a synchronized clock-out still permits local completion of its last task and later sync',async t=>{
+  const f=fixture(t);const opened=json(await f.send('/api/attendance/clock','POST',{action:'in'})).record;
+  const closed=json(await f.send('/api/attendance/clock','POST',{action:'out',clientTime:'2026-12-18T13:30:00Z'})).record;
+  const saved=f.store.get('employee','day:'+opened.date);assert.equal(saved.dirty,false);const version=saved.baseUpdatedAt;
+  f.offline(true);
+  const rows=closed.workProgress.map(row=>({...row,status:'completed',carriedForward:false,completedAt:'19:00',completedDate:opened.date,tries:1}));
+  const edited=await f.send('/api/attendance','PUT',{date:opened.date,timelineRevision:closed.timelineRevision,workProgress:rows});
+  assert.equal(edited.status,200);assert.equal(json(edited).workProgress[0].status,'completed');
+  assert.equal(json(edited).clockOut,closed.clockOut);assert.equal(f.service.activeDay(),undefined);
+  const local=f.store.get('employee','day:'+opened.date);assert.equal(local.dirty,true);assert.equal(local.closedWorksheetEdit,true);
+  f.service.queueDays();await f.service.sync();const queued=f.store.pending('employee')[0];assert.equal(queued.operation.payload.baseUpdatedAt,version);
+  assert.equal(queued.operation.payload.workProgress[0].status,'completed');assert.equal(queued.operation.payload.workProgress[0].carriedForward,false);
+  assert.equal(queued.operation.payload.clockOutAt,'2026-12-18T13:30:00.000Z');
+  f.offline(false);await f.service.sync();assert.equal(f.store.pending('employee').length,0);
+  assert.equal(f.calls.filter(call=>call.url.endsWith('/api/desktop/sync')).at(-1).body.payload.workProgress[0].status,'completed');
+});
+
+test('closed-day corrections preserve an immutable pending clock-out before uploading the newer task status',async t=>{
+  const f=fixture(t);f.offline(true);const opened=json(await f.send('/api/attendance/clock','POST',{action:'in'})).record;
+  const closed=json(await f.send('/api/attendance/clock','POST',{action:'out',clientTime:'2026-12-18T12:30:00Z'})).record;
+  const original=f.store.pending('employee')[0];assert.equal(original.operation.payload.workProgress[0].status,'pending');
+  const rows=closed.workProgress.map(row=>({...row,status:'completed',carriedForward:false}));
+  assert.equal((await f.send('/api/attendance','PUT',{date:opened.date,timelineRevision:closed.timelineRevision,workProgress:rows})).status,200);
+  assert.equal(f.store.pending('employee')[0].operation.payload.workProgress[0].status,'pending');
+  f.offline(false);await f.service.sync();const uploads=f.calls.filter(call=>call.url.endsWith('/api/desktop/sync'));
+  assert.equal(uploads.length,2);assert.equal(uploads[0].body.id,original.id);
+  assert.equal(uploads[1].body.payload.workProgress[0].status,'completed');assert.equal(uploads[1].body.payload.clockOutAt,original.operation.payload.clockOutAt);
+  assert.equal(f.store.pending('employee').length,0);
+});
+
+test('a downloaded closed overnight worksheet can be corrected offline without reopening attendance',async t=>{
+  const f=fixture(t),date='2026-12-18',version='2026-12-19T04:00:00.000Z';
+  f.snapshot.attendance=[{date,clockIn:'10:00',clockOut:'01:00',updatedAt:version,timelineRevision:7,workProgress:[{type:'task',taskDetails:'Last task',startTime:'18:00',endTime:'01:00',status:'pending',carriedForward:true}],breaks:[]}];
+  f.store.put('employee','snapshot',f.snapshot);
+  f.offline(true);const rows=f.snapshot.attendance[0].workProgress.map(row=>({...row,status:'completed',carriedForward:false}));
+  const stale=await f.send('/api/attendance','PUT',{date,timelineRevision:6,workProgress:rows});assert.equal(stale.status,409);
+  assert.equal(f.store.get('employee','day:'+date).workProgress[0].status,'pending');
+  const edited=await f.send('/api/attendance','PUT',{date,timelineRevision:7,workProgress:rows});assert.equal(edited.status,200);
+  const local=f.store.get('employee','day:'+date);assert.equal(local.clockOutAt,'2026-12-18T19:30:00.000Z');
+  assert.equal(local.baseUpdatedAt,version);assert.equal(f.service.activeDay(),undefined);assert.equal(f.calls.length,0);
+});
+
 test('all existing module endpoints remain available and repeated reads use SQLite', async t => {
   const f = fixture(t);
   for (const url of ['/api/finance/clients','/api/inventory','/api/recruitment/jobs','/api/core/profiles','/api/projects','/api/performance/goals','/api/documents','/api/payroll?month=2026-11&scope=all']) {

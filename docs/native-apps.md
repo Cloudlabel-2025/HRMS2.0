@@ -1,5 +1,22 @@
 # HRMS Windows app — mobile access retired
 
+## Task corrections after clock-out (1.4.8)
+
+Clock-out now waits for the latest worksheet draft to save before recording the
+end of attendance. If saving fails, attendance remains open and the error is
+shown. Unfinished work can still be Pending; employees can select Completed (or
+another task status) afterward through the existing worksheet dropdown.
+
+The EXE saves these closed-day corrections in encrypted SQLite even offline and
+uploads them at Sync Now. The original clock-in/out times and immutable pending
+uploads are retained. Downloaded closed days can also be edited; overnight
+clock-out dates are preserved. Revision/version checks still reject concurrent
+central edits. Automatic conflict recovery requires explicitly corrected task
+statuses and completion metadata to already match online before adopting them.
+
+Distribute `desktop-release/HRMS-Desktop-Setup-1.4.8.exe`. Existing 1.4.7 apps
+receive it through automatic updates; earlier versions need one manual upgrade.
+
 ## Automatic Windows updates (1.4.7)
 
 Versions through 1.4.6 need one manual upgrade to
@@ -73,7 +90,7 @@ SQLite data and saved accounts are retained during upgrades. The installer does
 not change Windows security policy or guarantee acceptance on managed devices.
 
 Mobile access has been disabled by the administrator. Employees should use
-`desktop-release/HRMS-Desktop-Setup-1.4.7.exe`. The Windows app's local data
+`desktop-release/HRMS-Desktop-Setup-1.4.8.exe`. The Windows app's local data
 is preserved during upgrades.
 
 `mobile-release/HRMS-Android-Disabled-1.4.1.apk` is a retirement update, not an
@@ -104,7 +121,7 @@ nested admin layouts. It does not load a second interface from a remote website.
 
 ## Installation
 
-- Windows 10/11 x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.7.exe` (unsigned by design; no signing certificate needed).
+- Windows 10/11 x64 installer: `desktop-release/HRMS-Desktop-Setup-1.4.8.exe` (unsigned by design; no signing certificate needed).
 - Android access is retired; do not distribute previous enabled APKs.
 - Sign in once online with the existing HRMS email/password. After restarting,
   choose your saved account and enter the same HRMS password. No separate PIN

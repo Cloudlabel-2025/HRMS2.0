@@ -207,6 +207,18 @@ test('automatic recovery archives impossible legacy times when all work is alrea
   f.restart();f.service.unlock({pin:'123456'});assert.equal(f.service.state().recoveryCopies.length,1);
 });
 
+test('automatic recovery preserves an explicit post-clock-out task correction until its status is online',async t=>{
+  const f=fixture(t);await f.login();f.service.clockIn();f.service.updateWork({taskDetails:'Completed after clock-out'});
+  const owner=f.service.owner,day=f.store.get(owner,'day:2026-12-18');day.clockOutAt='2026-12-18T12:30:00Z';day.closedWorksheetEdit=true;
+  day.workProgress[0]={...day.workProgress[0],endTime:'18:00',status:'completed',carriedForward:false,completedAt:'18:00',completedDate:day.date,tries:1};
+  f.service.saveDay(day);f.service.queueDays();const upload=f.store.pending(owner)[0];f.store.failed(owner,upload.id,'Attendance changed on the server',true);
+  f.snapshot.attendance=[{date:day.date,clockIn:'10:00',clockOut:'18:00',updatedAt:'2026-12-18T13:00:00Z',workProgress:[{...day.workProgress[0],status:'pending',carriedForward:true}],breaks:[]}];
+  assert.equal((await f.service.recoverCoveredAttendance()).length,0);assert.equal(f.store.pending(owner).length,1);
+  assert.equal(f.store.get(owner,'day:'+day.date).workProgress[0].status,'completed');assert.equal(f.service.state().recoveryCopies.length,0);
+  f.snapshot.attendance[0].workProgress=structuredClone(day.workProgress);
+  assert.equal((await f.service.recoverCoveredAttendance()).length,1);assert.equal(f.store.pending(owner).length,0);
+});
+
 test('automatic recovery refuses missing task text, notes, break edits and valid manual time conflicts',async t=>{
   for(const difference of ['task','note','break','clock','unknownRow']){
     const f=fixture(t);await f.login();f.service.clockIn();f.service.updateWork({taskDetails:'Saved task'});const owner=f.service.owner,day=f.store.get(owner,'day:2026-12-18');day.clockOutAt='2026-12-18T12:30:00Z';

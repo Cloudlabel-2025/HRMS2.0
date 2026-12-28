@@ -113,12 +113,16 @@ test('desktop API uses the actual attendance rules and atomic MongoDB receipts',
     assert.equal(await api.Attendance.countDocuments({ userId: user._id, date }), 1);
   });
   await t.test('a subsequent worksheet edit syncs a closed day without clocking out twice', async () => {
+    await api.Attendance.updateOne({userId:user._id,date},{$set:{'workProgress.$[task].status':'pending','workProgress.$[task].carriedForward':true}},{arrayFilters:[{'task.type':'task'}]});
     const stored = await api.Attendance.findOne({ userId: user._id, date }).lean();
     const edit = operation(); edit.payload.baseUpdatedAt = stored.updatedAt.toISOString();
-    edit.payload.workProgress[0].taskDetails = 'Updated through the original closed-day worksheet';
+    edit.payload.workProgress=stored.workProgress.filter(row=>row.type==='task').map(row=>({type:'task',taskDetails:'Updated through the original closed-day worksheet',startTime:row.startTime,endTime:row.endTime,status:row.status,carriedForward:!!row.carriedForward,remarks:row.remarks || ''}));
+    Object.assign(edit.payload.workProgress.at(-1),{status:'completed',carriedForward:false,completedAt:'18:00',completedDate:date,tries:1});
     const response = await send(edit); assert.equal(response.status, 200, JSON.stringify(await response.json()));
     const changed = await api.Attendance.findOne({ userId: user._id, date }).lean();
     assert.equal(changed.clockOut, '18:00'); assert.equal(changed.workProgress[0].taskDetails, edit.payload.workProgress[0].taskDetails);
+    const lastTask=changed.workProgress.filter(row=>row.type==='task').at(-1);
+    assert.equal(lastTask.status,'completed');assert.equal(lastTask.carriedForward,false);
   });
   await t.test('invalid break limits roll back clock-in, work edits and the receipt together', async () => {
     const broken = operation();

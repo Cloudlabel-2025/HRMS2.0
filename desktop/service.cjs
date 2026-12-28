@@ -257,9 +257,11 @@ class DesktopService {
         if(this.wall(day.clockOutAt).time!==server.clockOut && !day.autoLoggedOut && duration>=0 && duration<=36*3600000)continue;
       }
       if((day.note || '')!==(server.note || '') || day.permissionEnd)continue;
-      // Every local task must already exist online. End times/status can differ
-      // after an authoritative clock-out; original rows remain in the archive.
-      const key=row=>JSON.stringify([row.type || 'task',row.taskDetails || '',row.startTime,row.remarks || '']);
+      // Every local task must already exist online. Automatic closure may have
+      // changed statuses, but an explicit post-clock-out correction must match
+      // too: recovery cannot silently turn a newly completed task back pending.
+      const key=row=>JSON.stringify([row.type || 'task',row.taskDetails || '',row.startTime,row.remarks || '',
+        ...(day.closedWorksheetEdit?[row.status,!!row.carriedForward,row.endTime || null,row.completedAt || null,row.completedDate || null,row.tries ?? null]:[])]);
       const available=(server.workProgress || []).filter(row=>row.type==='task').map(key);
       let covered=true;
       for(const row of day.workProgress || []) {

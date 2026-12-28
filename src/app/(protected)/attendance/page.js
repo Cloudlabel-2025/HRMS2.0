@@ -611,8 +611,17 @@ export default function AttendancePage() {
     setClockLoading(true);
     setClockAction(action);
     try {
+      // Blur/debounce saves may still be queued when Clock Out is clicked.
+      // Commit the latest draft before the day closes and its canonical rows
+      // replace the worksheet. A failed local save must leave attendance open.
+      if (action === 'out' && !await saveWorkProgress()) throw new Error('Save the attendance worksheet before clocking out.');
       let payload = { action, clientTime: new Date().toISOString() };
       const result = await api.post('/api/attendance/clock', payload);
+      todayRecordRef.current = result.record;
+      workProgressRef.current = result.record.workProgress || [];
+      savedWorkProgressRef.current = workProgressRef.current;
+      setWorkProgressDirty(false);
+      setIsDirty(false);
       setTodayRecord(result.record);
       if (action === 'out') {
         // Show the completed sheet for 10 minutes, then roll to the new day.
@@ -866,7 +875,7 @@ export default function AttendancePage() {
     const wasActive = !!(targetRow?.startTime && !targetRow?.endTime);
     let rows = patch.status === 'completed'
       ? applyCompletion(currentRows, idx)
-      : currentRows.map((row, i) => i === idx ? { ...row, ...patch } : row);
+      : currentRows.map((row, i) => i === idx ? { ...row, ...patch, ...('status' in patch && patch.status !== 'pending' ? { carriedForward: false } : {}) } : row);
     // If the active task was completed via the status dropdown, auto-start the
     // next task (mirrors End Current Task) so the End button never gets stuck
     // disabled. Pre-fill previous taskDetails per UX decision.
